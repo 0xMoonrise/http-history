@@ -222,3 +222,77 @@ func TestExportRequest(t *testing.T) {
 		t.Errorf("complete %q", got)
 	}
 }
+
+func TestRulesPanel(t *testing.T) {
+	m := newModel(proxy.NewQueue(), "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	for i, p := range []string{"/", "/a.php", "/b.js", "/c.css"} {
+		m.absorb([]proxy.Event{{Entry: sampleEntry(i+1, p)}})
+	}
+	noise := sampleEntry(5, "/success.txt")
+	noise.Host = "detectportal.firefox.com"
+	m.absorb([]proxy.Event{{Entry: noise}})
+	m.rebuild()
+	send := func(keys ...string) {
+		for _, k := range keys {
+			msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+			switch k {
+			case "tab":
+				msg = tea.KeyMsg{Type: tea.KeyTab}
+			case "esc":
+				msg = tea.KeyMsg{Type: tea.KeyEsc}
+			case " ":
+				msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
+			case "ctrl+r":
+				msg = tea.KeyMsg{Type: tea.KeyCtrlR}
+			}
+			m.Update(msg)
+			m.View()
+		}
+	}
+	shown := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, e := range m.visible {
+			got = append(got, e.Path)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("shown %q, want %q", got, want)
+		}
+	}
+	shown("/c.css", "/b.js", "/a.php", "/") // noise is hidden from the start
+	send("l", "tab", "tab", ".php,.js", "esc")
+	shown("/b.js", "/a.php")
+	send("l", "tab", "tab", "tab", "tab", " ", "ctrl+r", "esc")
+	shown("/b.js", "/a.php")
+
+	// An invalid regex keeps the last valid rules and cannot be left behind.
+	send("l", "tab", "b\\.js", "(", "esc")
+	if m.panel == nil || !m.noteErr {
+		t.Error("closed with an invalid regex")
+	}
+	shown("/a.php")
+	send("ctrl+r", "esc")
+	shown("/b.js", "/a.php")
+
+	// The rules survive a save.
+	file := filepath.Join(t.TempDir(), "s.gzip")
+	st, _, err := session.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close(m.records())
+	s, err := readCopy(t, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := newModel(proxy.NewQueue(), "")
+	m2.restore(s)
+	if m2.rules != m.rules || len(m2.visible) != 2 {
+		t.Errorf("restored %+v, %d visible", m2.rules, len(m2.visible))
+	}
+	send("x")
+	if len(m.visible) != 0 || !strings.Contains(m.rules.Blacklist, `example\.com`) {
+		t.Errorf("blacklist %q", m.rules.Blacklist)
+	}
+}

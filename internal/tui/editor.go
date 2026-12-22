@@ -24,6 +24,7 @@ type editor struct {
 	redo     []session.Snapshot
 	typing   bool // consecutive typing is a single undo step
 
+	lang   string     // for highlighting
 	colors [][]string // per rune, nil when stale
 }
 
@@ -46,7 +47,7 @@ func (e *editor) travel(from, to *[]session.Snapshot) {
 }
 
 func newEditor(text string) *editor {
-	e := &editor{goal: -1}
+	e := &editor{goal: -1, lang: "bash"}
 	e.setText(text)
 	return e
 }
@@ -308,7 +309,7 @@ func (e *editor) colorize() {
 	if len(text) > maxEditorHighlight {
 		return
 	}
-	for i, line := range highlight(clean(text), "bash") {
+	for i, line := range highlight(clean(text), e.lang) {
 		if i == len(e.colors) {
 			break
 		}
@@ -321,7 +322,10 @@ func (e *editor) colorize() {
 	}
 }
 
-func (e *editor) view(width, height int) []string {
+func (e *editor) view(width, height int) []string { return e.show(width, height, true) }
+
+// show draws the text, with the cursor only if focused.
+func (e *editor) show(width, height int, focused bool) []string {
 	if e.colors == nil {
 		e.colorize()
 	}
@@ -347,14 +351,14 @@ func (e *editor) view(width, height int) []string {
 				s = "    "
 			}
 			switch {
-			case e.top+i == cur && j == e.col:
+			case focused && e.top+i == cur && j == e.col:
 				s = "\x1b[7m" + s + "\x1b[0m"
 			case j < len(e.colors[r.line]) && e.colors[r.line][j] != "":
 				s = e.colors[r.line][j] + s + "\x1b[0m"
 			}
 			sb.WriteString(s)
 		}
-		if e.top+i == cur && e.col == r.to {
+		if focused && e.top+i == cur && e.col == r.to {
 			sb.WriteString("\x1b[7m \x1b[0m")
 		}
 		out[i] = sb.String()

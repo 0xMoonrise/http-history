@@ -77,15 +77,16 @@ type Command struct {
 
 // State is the state of the UI.
 type State struct {
-	Filter     string `json:"filter"`
-	HideStatic bool   `json:"hideStatic"`
-	Newest     bool   `json:"newest"`
-	Follow     bool   `json:"follow"`
-	Pretty     bool   `json:"pretty"`
-	ShowCurl   bool   `json:"showCurl"`
-	Selected   int    `json:"selected"`
-	Focus      int    `json:"focus"`
-	Offsets    [2]int `json:"offsets"`
+	Filter     string        `json:"filter"`
+	HideStatic bool          `json:"hideStatic"`
+	Newest     bool          `json:"newest"`
+	Follow     bool          `json:"follow"`
+	Pretty     bool          `json:"pretty"`
+	ShowCurl   bool          `json:"showCurl"`
+	Selected   int           `json:"selected"`
+	Focus      int           `json:"focus"`
+	Offsets    [2]int        `json:"offsets"`
+	Rules      history.Rules `json:"rules"`
 }
 
 // rawBytes is a JSON string when it is text, which compresses much better and

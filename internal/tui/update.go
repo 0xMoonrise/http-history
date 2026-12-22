@@ -85,12 +85,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.inputFor != "" {
 			return m, m.inputKey(msg)
 		}
+		if m.panel != nil {
+			return m, m.rulesKey(msg)
+		}
 		if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste {
 			// Fast key repeat arrives as a single message.
 			var cmds []tea.Cmd
 			for _, r := range msg.Runes {
 				one := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
 				switch {
+				case m.panel != nil:
+					cmds = append(cmds, m.rulesKey(one))
 				case m.inputFor != "":
 					cmds = append(cmds, m.inputKey(one))
 				default:
@@ -188,7 +193,7 @@ func (m *model) inputKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *model) setFilter(s string) {
 	if s != m.filterText {
-		m.filterText, m.filter = s, history.ParseFilter(s)
+		m.filterText, m.filter, m.pinned = s, history.ParseFilter(s), 0
 		m.refilter()
 	}
 }
@@ -320,11 +325,13 @@ func (m *model) key(k string) tea.Cmd {
 		return m.cycle(1)
 	case "shift+tab":
 		return m.cycle(2)
-	case "h", "left":
+	case "l":
+		m.openRules()
+	case "left":
 		if m.focus > onList {
 			return m.setFocus(m.focus - 1)
 		}
-	case "l", "right":
+	case "right":
 		if m.focus < onResponse && !(m.showCurl && m.focus == onRequest) {
 			return m.setFocus(m.focus + 1)
 		}
@@ -383,6 +390,10 @@ func (m *model) key(k string) tea.Cmd {
 		return nil
 	}
 	switch k {
+	case "a", "x":
+		if m.focus == onList {
+			return m.ruleForHost(e, k == "x")
+		}
 	case "y":
 		return m.copyCommand(e)
 	case "Y":

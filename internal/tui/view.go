@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/0xMoonrise/http-history/internal/history"
 	"github.com/0xMoonrise/http-history/internal/proxy"
 )
 
@@ -40,6 +41,9 @@ func (m *model) View() string {
 	}
 	if m.help {
 		return m.viewHelp()
+	}
+	if m.panel != nil {
+		return m.viewRules()
 	}
 	if m.logOpen {
 		return m.viewLog()
@@ -217,6 +221,9 @@ func (m *model) viewStatus() string {
 	if m.filterText != "" {
 		s += "  filter: " + m.filterText
 	}
+	if r := m.rules; r != (history.Rules{ShowNoise: r.ShowNoise}) {
+		s += "  [scope rules]"
+	}
 	if m.hideStatic {
 		s += "  [static hidden]"
 	}
@@ -227,7 +234,7 @@ func (m *model) viewStatus() string {
 }
 
 func (m *model) viewKeys() string {
-	keys := "/ filter  tab pane  z zoom  c curl view  y copy curl  e edit curl  C curl log  ctrl+x export  ctrl+o save  ? help  q quit"
+	keys := "/ filter  l scope  x blacklist host  tab pane  c curl view  y copy curl  e edit curl  C curl log  ctrl+x export  ctrl+o save  ? help  q quit"
 	if m.focus != onList {
 		keys = "/ search  n/N next/prev  J/K entry  z zoom  p pretty/raw  c curl view  y copy curl  e edit curl  ctrl+x export  esc list"
 	}
@@ -249,13 +256,15 @@ const helpText = `http-history
 
   Navigation
     j k, arrows        move / scroll           ctrl+d ctrl+u, pgup pgdn, g G
-    tab, h l           list / request / response
+    tab, left right    list / request / response
     J K                previous / next entry without leaving the message
     enter              open message, then zoom z   zoom     esc  back
 
   Filter (/ in the list, \ anywhere). All terms must match, - negates:
     login host:indeed status:4xx,500 method:post -mime:script
     path: ext: params:yes req:token resp:"csrf token"
+    l  scope, blacklist, extensions and browser noise
+    x  blacklist the host of the selected request    a  add it to the scope
     s  show/hide static files    o  reverse order    f  follow newest
 
   Messages

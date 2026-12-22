@@ -51,7 +51,11 @@ type model struct {
 	filterText string
 	filter     history.Filter
 	hideStatic bool
-	newest     bool // newest first
+	rules      history.Rules
+	matcher    history.Matcher // compiled rules
+	pinned     int             // entry shown despite the filters, 0 if none
+	panel      *rulesPanel     // not nil while editing the rules
+	newest     bool            // newest first
 	follow     bool
 
 	cursor, top int
@@ -130,7 +134,11 @@ func (m *model) upsert(e *history.Entry) {
 }
 
 func (m *model) accepts(e *history.Entry) bool {
-	return !(m.hideStatic && history.IsStatic(e)) && m.filter.Matches(e)
+	if e.ID == m.pinned {
+		return true
+	}
+	static := m.hideStatic && history.IsStatic(e) && !m.matcher.Wants(e)
+	return !static && m.matcher.Allows(e) && m.filter.Matches(e)
 }
 
 func (m *model) refilter() {

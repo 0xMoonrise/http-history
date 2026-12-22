@@ -38,6 +38,8 @@ Press `?` for the full list.
 | Key | Action |
 |---|---|
 | `/` | filter: `host:example status:4xx method:post -mime:script resp:"csrf"` |
+| `l` | scope, blacklist, extensions and browser noise |
+| `x` / `a` | blacklist the host of the selected request / add it to the scope |
 | `tab` | list / request / response |
 | `c` | show the request as curl |
 | `e` | edit the curl command: `ctrl+s` copy and log, `ctrl+z` undo, `alt+z` redo, `ctrl+r` original, `esc` done |
@@ -48,6 +50,21 @@ Press `?` for the full list.
 
 Commands are only copied, never executed. `●` in the list marks requests with an
 edited or copied command.
+
+## Scope and blacklist
+
+`l` opens the rules that decide what the list shows. They are saved in the session.
+
+- **Scope**: regexes, one per line, matched against the whole URL. If there are any,
+  only matching requests are shown.
+- **Blacklist**: same format, hides what matches.
+- **Extensions**: `.php,.js,.jsx` to show only those, or to hide them. Each item can
+  be a regex such as `php\d?`, and `none` stands for paths without extension.
+- **Background traffic** of browsers and systems (captive portal checks, updates,
+  telemetry, OCSP) is hidden by default. The list is in `internal/history/noise.go`.
+
+Regexes ignore case and use Go syntax, which has no lookaheads. `#` starts a comment.
+Hidden requests are still forwarded and recorded.
 
 ## Exporting requests
 

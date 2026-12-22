@@ -99,9 +99,8 @@ func (m *model) logKey(k string) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		if !m.entries[i].Match { // hidden: drop the filters to show it
-			m.hideStatic = false
-			m.setFilter("")
+		if !m.entries[i].Match { // hidden by the filters: show it anyway
+			m.pinned = c.EntryID
 			m.refilter()
 		}
 		m.logOpen, m.follow = false, false

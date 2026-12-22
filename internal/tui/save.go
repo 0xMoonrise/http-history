@@ -22,6 +22,9 @@ func (m *model) restore(s *session.Session) {
 		m.selected, m.focus = st.Selected, focus(st.Focus)
 		m.panes[0].off, m.panes[1].off = st.Offsets[0], st.Offsets[1]
 		m.lastState = *st
+		if err := m.setRules(st.Rules); err != nil {
+			m.fail(err)
+		}
 	}
 	m.refilter()
 }
@@ -30,7 +33,7 @@ func (m *model) state() session.State {
 	return session.State{
 		Filter: m.filterText, HideStatic: m.hideStatic, Newest: m.newest, Follow: m.follow,
 		Pretty: m.pretty, ShowCurl: m.showCurl, Selected: m.selected, Focus: int(m.focus),
-		Offsets: [2]int{m.panes[0].off, m.panes[1].off},
+		Offsets: [2]int{m.panes[0].off, m.panes[1].off}, Rules: m.rules,
 	}
 }
 

@@ -1,0 +1,7 @@
+/http-history
+
+# Captured traffic contains credentials
+*.gzip
+*.gz
+*.damaged
+*.req

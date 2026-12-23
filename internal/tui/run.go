@@ -1,4 +1,4 @@
-// Package tui is the terminal interface: list, messages, curl editor and log.
+// Package tui is the terminal interface: list, messages and rules.
 package tui
 
 import (
@@ -21,12 +21,11 @@ type Config struct {
 	Session   *session.Session // content of Store
 	ProxyAddr string           // empty if the proxy is off
 	CAPath    string
-	CurlArgs  string // options added to every new curl command
 }
 
 // Run shows the UI until the user quits, and then saves the session.
 func Run(cfg Config) error {
-	m := newModel(cfg.Events, cfg.CurlArgs)
+	m := newModel(cfg.Events)
 	m.store, m.proxyAddr, m.caPath = cfg.Store, cfg.ProxyAddr, cfg.CAPath
 	m.source = "proxy off"
 	if cfg.ProxyAddr != "" {
@@ -53,7 +52,7 @@ func Run(cfg Config) error {
 		if serr := m.store.Close(m.records()); serr != nil {
 			return fmt.Errorf("saving %s: %w", m.store.Path, serr)
 		}
-		fmt.Printf("saved %d requests and %d commands to %s\n", len(m.entries), len(m.commands), m.store.Path)
+		fmt.Printf("saved %d requests to %s\n", len(m.entries), m.store.Path)
 	}
 	if errors.Is(err, tea.ErrInterrupted) {
 		return nil

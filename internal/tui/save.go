@@ -14,11 +14,11 @@ import (
 )
 
 func (m *model) restore(s *session.Session) {
-	m.entries, m.index, m.curls, m.commands = s.Entries, s.Index, s.Curls, s.Commands
+	m.entries, m.index = s.Entries, s.Index
 	if st := s.State; st != nil {
 		m.filterText, m.filter = st.Filter, history.ParseFilter(st.Filter)
-		m.hideStatic, m.newest, m.follow = st.HideStatic, st.Newest, st.Follow
-		m.pretty, m.showCurl = st.Pretty, st.ShowCurl
+		m.hideStatic, m.newest, m.follow = st.HideStatic, !st.OldestFirst, !st.FollowOff
+		m.pretty = st.Pretty
 		m.selected, m.focus = st.Selected, focus(st.Focus)
 		m.panes[0].off, m.panes[1].off = st.Offsets[0], st.Offsets[1]
 		m.lastState = *st
@@ -27,28 +27,22 @@ func (m *model) restore(s *session.Session) {
 		}
 	}
 	m.refilter()
+	m.selectionChanged() // following may have moved to an entry newer than the saved selection
 }
 
 func (m *model) state() session.State {
 	return session.State{
-		Filter: m.filterText, HideStatic: m.hideStatic, Newest: m.newest, Follow: m.follow,
-		Pretty: m.pretty, ShowCurl: m.showCurl, Selected: m.selected, Focus: int(m.focus),
+		Filter: m.filterText, HideStatic: m.hideStatic, OldestFirst: !m.newest, FollowOff: !m.follow,
+		Pretty: m.pretty, Selected: m.selected, Focus: int(m.focus),
 		Offsets: [2]int{m.panes[0].off, m.panes[1].off}, Rules: m.rules,
 	}
 }
 
 // records is the whole session, for writing a new file.
 func (m *model) records() []session.Record {
-	m.commitEdit()
 	var out []session.Record
 	for _, e := range m.entries {
 		out = append(out, session.EntryRecord(e))
-		if c, ok := m.curls[e.ID]; ok {
-			out = append(out, session.Record{Curl: &c})
-		}
-	}
-	for i := range m.commands {
-		out = append(out, session.Record{Command: &m.commands[i]})
 	}
 	st := m.state()
 	return append(out, session.Record{State: &st})
@@ -59,7 +53,6 @@ func (m *model) saveNow(manual bool) tea.Cmd {
 	if m.store == nil {
 		return nil
 	}
-	m.commitEdit()
 	if st := m.state(); st != m.lastState {
 		m.lastState = st
 		m.store.Put(session.Record{State: &st})

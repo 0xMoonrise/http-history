@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/0xMoonrise/http-history/internal/httpmsg"
@@ -32,6 +34,10 @@ const (
 	colRedir  = "#7dcfff"
 	colWarn   = "#ffb86c"
 	colErr    = "#ff6b81"
+
+	bgMatchLine = "#2f3146" // lines with a search match
+	bgMatch     = "#565a7a" // the matching text itself
+	bgSelect    = "#3d59a1" // selected to be copied
 )
 
 type span struct{ text, color string }
@@ -39,6 +45,7 @@ type span struct{ text, color string }
 // row is one screen line; plain is kept for searching.
 type row struct {
 	styled, plain string
+	cont          bool // continues the line of the previous row
 }
 
 var chromaStyle = styles.Get("catppuccin-mocha")
@@ -262,9 +269,10 @@ func wrap(lines [][]span, width int) []row {
 	var out []row
 	var styled, plain, chunk strings.Builder
 	for _, line := range lines {
-		col := 0
+		col, cont := 0, false
 		flushRow := func() {
-			out = append(out, row{styled.String(), plain.String()})
+			out = append(out, row{styled.String(), plain.String(), cont})
+			cont = true
 			styled.Reset()
 			plain.Reset()
 			col = 0
@@ -299,8 +307,70 @@ func wrap(lines [][]span, width int) []row {
 	return out
 }
 
+// markMatches gives a styled line a light background, and a lighter one to the
+// text matching query, which must be in lower case.
+func markMatches(styled, query string) string {
+	lineBg, matchBg := sequence(bgMatchLine, true), sequence(bgMatch, true)
+	if lineBg == "" || query == "" {
+		return styled
+	}
+	text := []rune(strings.ToLower(ansi.Strip(styled)))
+	q := []rune(query)
+	matched := make([]bool, len(text))
+	for i := 0; i+len(q) <= len(text); i++ {
+		if slices.Equal(text[i:i+len(q)], q) {
+			for j := range q {
+				matched[i+j] = true
+			}
+		}
+	}
+	return paint(styled, -1, func(i int) string {
+		if i < len(matched) && matched[i] {
+			return matchBg
+		}
+		return lineBg
+	})
+}
+
+// paint sets the background of each character of a styled line, "" for none,
+// and shows a cursor on one of them unless it is negative.
+func paint(styled string, cursor int, background func(i int) string) string {
+	cursor = min(cursor, utf8.RuneCountInString(ansi.Strip(styled))-1)
+	var sb strings.Builder
+	bg, n := "", 0
+	for len(styled) > 0 {
+		if styled[0] == '\x1b' { // copy colours; a reset also clears the background
+			end := strings.IndexByte(styled, 'm') + 1
+			if end == 0 {
+				break
+			}
+			sb.WriteString(styled[:end])
+			styled, bg = styled[end:], ""
+			continue
+		}
+		if want := background(n); want != bg {
+			if want == "" {
+				sb.WriteString("\x1b[49m")
+			}
+			sb.WriteString(want)
+			bg = want
+		}
+		_, size := utf8.DecodeRuneInString(styled)
+		if n == cursor {
+			sb.WriteString("\x1b[7m" + styled[:size] + "\x1b[27m")
+		} else {
+			sb.WriteString(styled[:size])
+		}
+		styled = styled[size:]
+		n++
+	}
+	return sb.String() + "\x1b[0m"
+}
+
 // sgr returns the escape sequence for a hex colour in the terminal's profile.
-func sgr(hex string) string {
+func sgr(hex string) string { return sequence(hex, false) }
+
+func sequence(hex string, background bool) string {
 	if hex == "" {
 		return ""
 	}
@@ -308,7 +378,7 @@ func sgr(hex string) string {
 	if c == nil {
 		return ""
 	}
-	if seq := c.Sequence(false); seq != "" {
+	if seq := c.Sequence(background); seq != "" {
 		return "\x1b[" + seq + "m"
 	}
 	return ""

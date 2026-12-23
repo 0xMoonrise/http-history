@@ -9,6 +9,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/0xMoonrise/http-history/internal/history"
 	"github.com/0xMoonrise/http-history/internal/proxy"
@@ -24,7 +26,7 @@ func sampleEntry(id int, path string) *history.Entry {
 func TestSessionRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Project1", "data.gzip")
 	q := proxy.NewQueue()
-	m := newModel(q, "")
+	m := newModel(q)
 	st, _, err := session.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -36,18 +38,12 @@ func TestSessionRoundTrip(t *testing.T) {
 	m.absorb([]proxy.Event{{Entry: sampleEntry(1, "/one")}, {Entry: sampleEntry(2, "/two")}, {Entry: sampleEntry(3, "/three")}})
 	m.rebuild()
 	m.setFilter("path:/t")
-	m.cursor = 1
-	m.selectionChanged()
-	m.openEditor(m.current())
-	m.editor.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("time ")}, 80, 10)
-	m.commitEdit()
-	m.editor = nil
-	m.commands = append(m.commands, session.Command{ID: 1, EntryID: 2, Time: time.Now(), Text: "curl x"})
+	m.move(1)
 	want := m.selected
 	if cmd := m.saveNow(true); cmd().(savedMsg).err != nil || st.Dirty() {
 		t.Error("ctrl+o did not save")
 	}
-	if s, err := readCopy(t, path); err != nil || len(s.Entries) != 3 || s.State.Selected != want || s.Curls[want].Text == "" {
+	if s, err := readCopy(t, path); err != nil || len(s.Entries) != 3 || s.State.Selected != want {
 		t.Errorf("after saving: %v %+v", err, s)
 	}
 	if err := st.Close(m.records()); err != nil {
@@ -61,23 +57,11 @@ func TestSessionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m2 := newModel(q, "")
+	m2 := newModel(q)
 	defer func() { st2.Close(m2.records()) }()
 	m2.restore(s)
 	if len(m2.entries) != 3 || len(m2.visible) != 2 || m2.filterText != "path:/t" || m2.selected != want || m2.current().ID != want {
 		t.Errorf("state: %d entries, %d visible, filter %q, selected %d", len(m2.entries), len(m2.visible), m2.filterText, m2.selected)
-	}
-	if !strings.HasPrefix(m2.command(m2.current()), "time curl") || len(m2.commands) != 1 {
-		t.Errorf("curl %q, commands %v", m2.command(m2.current()), m2.commands)
-	}
-	m2.openEditor(m2.current()) // the edit can still be undone after reopening
-	m2.editor.key(tea.KeyMsg{Type: tea.KeyCtrlZ}, 80, 10)
-	if got := m2.editor.text(); !strings.HasPrefix(got, "curl") {
-		t.Errorf("undo after reopening: %q", got)
-	}
-	m2.editor.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z"), Alt: true}, 80, 10)
-	if got := m2.editor.text(); !strings.HasPrefix(got, "time curl") {
-		t.Errorf("redo: %q", got)
 	}
 	if !reflect.DeepEqual(m.entries[0].Resp, m2.entries[0].Resp) || !reflect.DeepEqual(m.entries[0].Req, m2.entries[0].Req) {
 		t.Error("messages changed")
@@ -140,7 +124,7 @@ func TestEditor(t *testing.T) {
 		seed = seed*1664525 + 1013904223
 		keys(e, all[int(seed>>16)%len(all)])
 		if seed%50 == 0 {
-			e.view(20, 5)
+			e.show(20, 5, true)
 		}
 	}
 }
@@ -175,7 +159,7 @@ func readCopy(t *testing.T, path string) (*session.Session, error) {
 func TestExportRequest(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	m := newModel(proxy.NewQueue(), "")
+	m := newModel(proxy.NewQueue())
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	e := sampleEntry(1, "/api/v1/../login?x=1")
 	e.Req = []byte("POST /api/login?x=1 HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\n\x00\xff\n")
@@ -224,7 +208,7 @@ func TestExportRequest(t *testing.T) {
 }
 
 func TestRulesPanel(t *testing.T) {
-	m := newModel(proxy.NewQueue(), "")
+	m := newModel(proxy.NewQueue())
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	for i, p := range []string{"/", "/a.php", "/b.js", "/c.css"} {
 		m.absorb([]proxy.Event{{Entry: sampleEntry(i+1, p)}})
@@ -286,7 +270,7 @@ func TestRulesPanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m2 := newModel(proxy.NewQueue(), "")
+	m2 := newModel(proxy.NewQueue())
 	m2.restore(s)
 	if m2.rules != m.rules || len(m2.visible) != 2 {
 		t.Errorf("restored %+v, %d visible", m2.rules, len(m2.visible))
@@ -294,5 +278,156 @@ func TestRulesPanel(t *testing.T) {
 	send("x")
 	if len(m.visible) != 0 || !strings.Contains(m.rules.Blacklist, `example\.com`) {
 		t.Errorf("blacklist %q", m.rules.Blacklist)
+	}
+}
+
+func TestFollowAndPaging(t *testing.T) {
+	m := newModel(proxy.NewQueue())
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	id := 0
+	arrive := func(n int) {
+		for range n {
+			id++
+			m.Update(eventsMsg{{Entry: sampleEntry(id, "/")}})
+		}
+	}
+	press := func(k tea.KeyType) { m.Update(tea.KeyMsg{Type: k}) }
+	check := func(what string, want int) {
+		t.Helper()
+		if m.selected != want || m.current().ID != want {
+			t.Errorf("%s: selected %d, want %d", what, m.selected, want)
+		}
+		if m.cursor < m.top || m.cursor >= m.top+m.listHeight() {
+			t.Errorf("%s: the selection is out of view", what)
+		}
+	}
+	arrive(50)
+	check("following", 50)
+	if m.visible[0].ID != 50 || m.top != 0 {
+		t.Errorf("the latest is not at the top: first %d, top %d", m.visible[0].ID, m.top)
+	}
+
+	page := m.listHeight()
+	press(tea.KeyCtrlDown)
+	check("page down", 50-page)
+	first := m.visible[m.top].ID
+	arrive(5)
+	check("scrolled down", 50-page)
+	if got := m.visible[m.top].ID; got != first {
+		t.Errorf("the first line changed from %d to %d", first, got)
+	}
+	press(tea.KeyCtrlUp)
+	check("page up", 50)
+	press(tea.KeyCtrlUp)
+	check("back at the top", 55)
+	arrive(1)
+	check("following again", 56)
+
+	// Reading a message pauses, going back to the list catches up.
+	press(tea.KeyTab)
+	press(tea.KeyTab)
+	arrive(3)
+	check("reading", 56)
+	m.panes[1].rows = make([]row, 200)
+	_, h := m.paneSize()
+	press(tea.KeyCtrlDown)
+	if m.panes[1].off != h {
+		t.Errorf("response at %d, want %d", m.panes[1].off, h)
+	}
+	press(tea.KeyCtrlUp)
+	if m.panes[1].off != 0 {
+		t.Errorf("response at %d, want 0", m.panes[1].off)
+	}
+	press(tea.KeyEsc)
+	check("back to the list", 59)
+
+	// Exactly one screen, with the status on the last line and no key help.
+	lines := strings.Split(m.View(), "\n")
+	if len(lines) != 30 || !strings.Contains(lines[29], "[follow]") {
+		t.Errorf("%d lines, last %q", len(lines), lines[len(lines)-1])
+	}
+}
+
+func TestMarkMatches(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(old)
+	line, match := sequence(bgMatchLine, true), sequence(bgMatch, true)
+
+	// The match spans two colours, and the background survives the resets.
+	in := "\x1b[31mñ Tok\x1b[0m\x1b[32mEN\x1b[0m end"
+	want := "\x1b[31m" + line + "ñ " + match + "Tok\x1b[0m\x1b[32m" + match + "EN\x1b[0m" + line + " end\x1b[0m"
+	if got := markMatches(in, "token"); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestSelection(t *testing.T) {
+	m := newModel(proxy.NewQueue())
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	token := strings.Repeat("0123456789", 20)
+	e := sampleEntry(1, "/")
+	e.Resp = []byte("HTTP/1.1 200 OK\r\nX-Token: " + token + "; a\r\n\r\n")
+	m.Update(eventsMsg{{Entry: e.Finish()}})
+	render := func() { m.Update(m.render()()) }
+	render()
+	press := func(ks ...tea.KeyType) {
+		for _, k := range ks {
+			m.Update(tea.KeyMsg{Type: k})
+			if n := len(strings.Split(m.View(), "\n")); n != 30 {
+				t.Fatalf("%d lines", n)
+			}
+		}
+	}
+	c := func() { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")}) }
+	want := func(text string) {
+		t.Helper()
+		if m.sel == nil {
+			t.Fatal("not selecting")
+		}
+		if got := m.sel.text(); got != text {
+			t.Errorf("selected %q, want %q", got, text)
+		}
+	}
+	if c(); m.sel != nil {
+		t.Error("c in the list opened the cursor")
+	}
+	press(tea.KeyTab, tea.KeyTab)
+	c()
+	want("")
+	if c(); m.sel == nil {
+		t.Error("closed without copying anything")
+	}
+
+	// Words, over a value wrapped in several rows.
+	press(tea.KeyDown, tea.KeyCtrlRight, tea.KeyCtrlRight, tea.KeyRight, tea.KeyRight, tea.KeyCtrlShiftRight)
+	want(token)
+	press(tea.KeyShiftRight, tea.KeyShiftRight)
+	want(token + "; ")
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+	render() // wrapped differently
+	want(token + "; ")
+	press(tea.KeyShiftLeft, tea.KeyCtrlShiftLeft)
+	want("")
+	press(tea.KeyShiftHome)
+	want("X-Token: ")
+	press(tea.KeyLeft)
+	want("")
+	press(tea.KeyShiftUp)
+	want("HTTP/1.1 200 OK\n")
+	press(tea.KeyCtrlA)
+	want("HTTP/1.1 200 OK\nX-Token: " + token + "; a\n")
+	if c(); m.sel != nil {
+		t.Error("still selecting after copying")
+	}
+
+	c()
+	press(tea.KeyShiftDown)
+	e2 := *e
+	e2.Resp = []byte("HTTP/1.1 404 Not Found\r\n\r\n")
+	m.Update(eventsMsg{{Entry: e2.Finish()}})
+	render()
+	if m.sel != nil {
+		t.Error("the selection outlived its text")
 	}
 }

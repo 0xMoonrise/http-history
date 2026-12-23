@@ -6,34 +6,33 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
-
-	"github.com/0xMoonrise/http-history/internal/session"
 )
 
-const maxEditorHighlight = 32 << 10
-
-// editor is a small multi-line text editor with Emacs keys, soft wrapping and
-// shell highlighting.
+// editor is a small multi-line text editor with Emacs keys and soft
+// wrapping.
 type editor struct {
 	lines    [][]rune
 	row, col int
 	top      int // first visual row shown
 	goal     int // column kept while moving vertically, -1 if unset
 	killed   []rune
-	undo     []session.Snapshot
-	redo     []session.Snapshot
+	undo     []snapshot
+	redo     []snapshot
 	typing   bool // consecutive typing is a single undo step
-
-	lang   string     // for highlighting
-	colors [][]string // per rune, nil when stale
 }
 
-func (e *editor) snapshot() session.Snapshot {
-	return session.Snapshot{Text: e.text(), Row: e.row, Col: e.col}
+// snapshot is a step in the undo history.
+type snapshot struct {
+	text     string
+	row, col int
+}
+
+func (e *editor) snapshot() snapshot {
+	return snapshot{e.text(), e.row, e.col}
 }
 
 // travel moves one step between the undo and redo histories.
-func (e *editor) travel(from, to *[]session.Snapshot) {
+func (e *editor) travel(from, to *[]snapshot) {
 	n := len(*from)
 	if n == 0 {
 		return
@@ -41,13 +40,13 @@ func (e *editor) travel(from, to *[]session.Snapshot) {
 	s := (*from)[n-1]
 	*from = (*from)[:n-1]
 	*to = append(*to, e.snapshot())
-	e.setText(s.Text)
-	e.row = max(0, min(s.Row, len(e.lines)-1))
-	e.col = max(0, min(s.Col, len(e.lines[e.row])))
+	e.setText(s.text)
+	e.row = max(0, min(s.row, len(e.lines)-1))
+	e.col = max(0, min(s.col, len(e.lines[e.row])))
 }
 
 func newEditor(text string) *editor {
-	e := &editor{goal: -1, lang: "bash"}
+	e := &editor{goal: -1}
 	e.setText(text)
 	return e
 }
@@ -59,7 +58,6 @@ func (e *editor) setText(s string) {
 		e.lines = append(e.lines, []rune(l))
 	}
 	e.row, e.col = min(e.row, len(e.lines)-1), 0
-	e.colors = nil
 }
 
 func (e *editor) text() string {
@@ -80,7 +78,6 @@ func (e *editor) changing(typing bool) {
 	}
 	e.redo = nil
 	e.typing = typing
-	e.colors = nil
 }
 
 func (e *editor) insert(s string) {
@@ -97,12 +94,15 @@ func (e *editor) insert(s string) {
 	e.lines[e.row] = append(e.lines[e.row], tail...)
 }
 
-// cut removes the text between the cursor and another position.
-func (e *editor) cut(row, col int) []rune {
-	r1, c1, r2, c2 := e.row, e.col, row, col
-	if r2 < r1 || r2 == r1 && c2 < c1 {
-		r1, c1, r2, c2 = r2, c2, r1, c1
+// ordered returns the cursor and another position, the first one first.
+func (e *editor) ordered(row, col int) (r1, c1, r2, c2 int) {
+	if row < e.row || row == e.row && col < e.col {
+		return row, col, e.row, e.col
 	}
+	return e.row, e.col, row, col
+}
+
+func (e *editor) between(r1, c1, r2, c2 int) []rune {
 	var out []rune
 	for r := r1; r <= r2; r++ {
 		from, to := 0, len(e.lines[r])
@@ -117,6 +117,13 @@ func (e *editor) cut(row, col int) []rune {
 			out = append(out, '\n')
 		}
 	}
+	return out
+}
+
+// cut removes the text between the cursor and another position.
+func (e *editor) cut(row, col int) []rune {
+	r1, c1, r2, c2 := e.ordered(row, col)
+	out := e.between(r1, c1, r2, c2)
 	joined := append(append([]rune{}, e.lines[r1][:c1]...), e.lines[r2][c2:]...)
 	e.lines = append(e.lines[:r1], append([][]rune{joined}, e.lines[r2+1:]...)...)
 	e.row, e.col = r1, c1
@@ -289,8 +296,9 @@ func (e *editor) cursorRow(rows []vrow) int {
 	return 0
 }
 
-func (e *editor) moveRows(delta, width int) {
-	rows := e.layout(width)
+func (e *editor) moveRows(delta, width int) { e.moveIn(e.layout(width), delta) }
+
+func (e *editor) moveIn(rows []vrow, delta int) {
 	cur := e.cursorRow(rows)
 	if e.goal < 0 {
 		e.goal = e.col - rows[cur].from
@@ -303,32 +311,8 @@ func (e *editor) moveRows(delta, width int) {
 	e.row, e.col = to.line, max(to.from, min(to.from+e.goal, end))
 }
 
-func (e *editor) colorize() {
-	e.colors = make([][]string, len(e.lines))
-	text := e.text()
-	if len(text) > maxEditorHighlight {
-		return
-	}
-	for i, line := range highlight(clean(text), e.lang) {
-		if i == len(e.colors) {
-			break
-		}
-		for _, sp := range line {
-			open := sgr(sp.color)
-			for range []rune(sp.text) {
-				e.colors[i] = append(e.colors[i], open)
-			}
-		}
-	}
-}
-
-func (e *editor) view(width, height int) []string { return e.show(width, height, true) }
-
 // show draws the text, with the cursor only if focused.
 func (e *editor) show(width, height int, focused bool) []string {
-	if e.colors == nil {
-		e.colorize()
-	}
 	rows := e.layout(width)
 	cur := e.cursorRow(rows)
 	if cur < e.top {
@@ -350,11 +334,8 @@ func (e *editor) show(width, height int, focused bool) []string {
 			if s == "\t" {
 				s = "    "
 			}
-			switch {
-			case focused && e.top+i == cur && j == e.col:
+			if focused && e.top+i == cur && j == e.col {
 				s = "\x1b[7m" + s + "\x1b[0m"
-			case j < len(e.colors[r.line]) && e.colors[r.line][j] != "":
-				s = e.colors[r.line][j] + s + "\x1b[0m"
 			}
 			sb.WriteString(s)
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aymanbagabas/go-osc52/v2"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // tempFile writes a private file for the editor.
@@ -28,6 +29,10 @@ func editorCommand(file string) *exec.Cmd {
 		ed = "vi"
 	}
 	return exec.Command("sh", "-c", ed+` "$1"`, "sh", file) // EDITOR may contain arguments
+}
+
+func copyCmd(what, text string) tea.Cmd {
+	return func() tea.Msg { return copiedMsg(what + " copied via " + copyText(text)) }
 }
 
 // copyText uses the desktop clipboard if there is one, and otherwise asks the

@@ -33,7 +33,6 @@ func (m *model) openRules() {
 	p := &rulesPanel{before: r, noise: !r.ShowNoise}
 	for i, text := range []string{r.Scope, r.Blacklist, r.OnlyExt, r.HideExt} {
 		p.fields[i] = newEditor(text)
-		p.fields[i].lang = ""
 		p.fields[i].row = len(p.fields[i].lines) - 1
 		p.fields[i].col = len(p.fields[i].lines[p.fields[i].row])
 	}
@@ -52,7 +51,7 @@ func (m *model) setRules(r history.Rules) error {
 		return err
 	}
 	if r != m.rules {
-		m.rules, m.matcher, m.pinned = r, matcher, 0
+		m.rules, m.matcher = r, matcher
 		m.refilter()
 	}
 	return nil
@@ -121,7 +120,7 @@ func (m *model) viewRules() string {
 	free := max(h-8, 0) // 1 heading, 4 titles, 2 single line fields and the checkbox
 	big := max(2, free*3/10)
 
-	lines := []string{stHead.Render(fit(fmt.Sprintf("  Scope and filters    showing %d of %d", len(m.visible), len(m.entries)), m.width))}
+	lines := []string{stHead.Render(fit(fmt.Sprintf("  Scope and filters    showing %d of %d    tab next field  ctrl+r previous rules  esc done", len(m.visible), len(m.entries)), m.width))}
 	title := func(i int, s string) {
 		st := stDim
 		if p.focus == i {
@@ -158,6 +157,5 @@ func (m *model) viewRules() string {
 	if p.err != nil && m.note == "" {
 		status = stErr.Render(fit(clean(p.err.Error()), m.width))
 	}
-	keys := "tab next field  esc done  ctrl+r previous rules  ctrl+z undo  ctrl+o save   Hidden requests are still recorded"
-	return strings.Join(append(lines[:h], status, stDim.Render(fit(keys, m.width))), "\n")
+	return strings.Join(append(lines[:h], status), "\n")
 }

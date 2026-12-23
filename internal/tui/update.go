@@ -45,6 +45,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.hit = -1
 				m.scroll(p, 0)
 			}
+			m.rewrap()
 		}
 
 	case autosaveTick:
@@ -79,9 +80,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.saveNow(true)
 		}
-		if m.editor != nil && m.inputFor == "" {
-			return m, m.editorKey(msg)
-		}
 		if m.inputFor != "" {
 			return m, m.inputKey(msg)
 		}
@@ -114,7 +112,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // quit asks once if there is something that would be lost.
 func (m *model) quit() tea.Cmd {
-	m.commitEdit()
 	if m.store == nil && len(m.entries) > 0 && !m.quitting {
 		m.fail(fmt.Errorf("%d requests are not saved: ctrl+o saves them to a file, q again quits", len(m.entries)))
 		m.quitting = true
@@ -193,7 +190,7 @@ func (m *model) inputKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *model) setFilter(s string) {
 	if s != m.filterText {
-		m.filterText, m.filter, m.pinned = s, history.ParseFilter(s), 0
+		m.filterText, m.filter = s, history.ParseFilter(s)
 		m.refilter()
 	}
 }
@@ -253,20 +250,26 @@ func (m *model) move(delta int) tea.Cmd {
 		m.scroll(m.activePane(), delta)
 		return nil
 	}
-	m.follow = false
 	m.cursor += delta
 	m.clampCursor()
+	m.follow = m.cursor == m.latest() // leaving the latest entry stops following, returning resumes
 	return m.selectionChanged()
 }
 
 func (m *model) setFocus(f focus) tea.Cmd {
+	var cmd tea.Cmd
 	m.focus = f
 	if f == onList && m.zoom {
 		m.zoom = false
 		m.clampCursor()
-		return m.refresh()
+		cmd = m.refresh()
 	}
-	return nil
+	if m.following() && m.cursor != m.latest() { // catch up with what arrived meanwhile
+		m.cursor = m.latest()
+		m.clampCursor()
+		cmd = m.selectionChanged()
+	}
+	return cmd
 }
 
 func (m *model) key(k string) tea.Cmd {
@@ -275,8 +278,8 @@ func (m *model) key(k string) tea.Cmd {
 		return nil
 	}
 	m.note = ""
-	if m.logOpen {
-		return m.logKey(k)
+	if m.sel != nil {
+		return m.selectionKey(k)
 	}
 	if k != "q" {
 		m.quitting = false
@@ -288,9 +291,6 @@ func (m *model) key(k string) tea.Cmd {
 	switch k {
 	case "q":
 		return m.quit()
-	case "C":
-		m.logOpen = true
-		m.logCursor = max(0, len(m.commands)-1)
 	case "?":
 		m.help = true
 	case "j", "down":
@@ -301,9 +301,9 @@ func (m *model) key(k string) tea.Cmd {
 		return m.move(page / 2)
 	case "ctrl+u":
 		return m.move(-page / 2)
-	case "pgdown", " ", "ctrl+v":
+	case "pgdown", "ctrl+down", " ", "ctrl+v":
 		return m.move(page)
-	case "pgup", "alt+v":
+	case "pgup", "ctrl+up", "alt+v":
 		return m.move(-page)
 	case "g", "home", "alt+<":
 		return m.move(-1 << 30)
@@ -332,7 +332,7 @@ func (m *model) key(k string) tea.Cmd {
 			return m.setFocus(m.focus - 1)
 		}
 	case "right":
-		if m.focus < onResponse && !(m.showCurl && m.focus == onRequest) {
+		if m.focus < onResponse {
 			return m.setFocus(m.focus + 1)
 		}
 	case "enter":
@@ -376,13 +376,6 @@ func (m *model) key(k string) tea.Cmd {
 	case "p":
 		m.pretty = !m.pretty
 		return m.refresh()
-	case "c":
-		m.showCurl = !m.showCurl
-		if m.showCurl && m.focus == onResponse {
-			m.focus = onRequest
-		}
-		m.panes[0].off = 0
-		return m.refresh()
 	}
 
 	e := m.current()
@@ -394,8 +387,11 @@ func (m *model) key(k string) tea.Cmd {
 		if m.focus == onList {
 			return m.ruleForHost(e, k == "x")
 		}
-	case "y":
-		return m.copyCommand(e)
+	case "c":
+		if m.focus == onList {
+			return copyCmd("URL", e.URL())
+		}
+		m.openSelection()
 	case "Y":
 		if m.focus == onResponse {
 			return copyCmd("raw response", string(e.Resp))
@@ -403,8 +399,6 @@ func (m *model) key(k string) tea.Cmd {
 		return copyCmd("raw request", string(e.Req))
 	case "u":
 		return copyCmd("URL", e.URL())
-	case "e":
-		m.openEditor(e)
 	case "ctrl+x":
 		return m.openExport(e)
 	case "v":
@@ -414,12 +408,6 @@ func (m *model) key(k string) tea.Cmd {
 }
 
 func (m *model) cycle(step int) tea.Cmd {
-	if m.showCurl { // the list and the command
-		if m.focus == onList {
-			return m.setFocus(onRequest)
-		}
-		return m.setFocus(onList)
-	}
 	n := focus(3)
 	if m.zoom { // stay between request and response
 		return m.setFocus(onRequest + onResponse - m.focus)

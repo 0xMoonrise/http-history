@@ -27,17 +27,14 @@ const (
 	formatName    = "http-history"
 	formatVersion = 1
 	AutosaveEvery = time.Minute
-	SavedUndo     = 50 // undo steps kept in the file for each command
 )
 
-// Record is one line of the file, with a single field set.
+// Record is one line of the file, with a single field set. Unknown fields are
+// ignored: older versions also stored curl commands.
 type Record struct {
 	Format  string      `json:"format,omitempty"`
 	Version int         `json:"version,omitempty"`
 	Entry   *savedEntry `json:"entry,omitempty"`
-	Curl    *Curl       `json:"curl,omitempty"` // an edited command
-	Command *Command    `json:"command,omitempty"`
-	Forget  int         `json:"forget,omitempty"` // ID of a deleted command
 	State   *State      `json:"state,omitempty"`
 }
 
@@ -53,40 +50,18 @@ type savedEntry struct {
 	Resp   rawBytes  `json:"resp,omitempty"`
 }
 
-// Curl is an edited curl command and its undo history.
-type Curl struct {
-	ID   int        `json:"id"`
-	Text string     `json:"text"` // empty: back to the original
-	Undo []Snapshot `json:"undo,omitempty"`
-}
-
-// Snapshot is a step in the undo history of an edited command.
-type Snapshot struct {
-	Text string `json:"text"`
-	Row  int    `json:"row"`
-	Col  int    `json:"col"`
-}
-
-// Command is a curl command that was copied, kept as a log.
-type Command struct {
-	ID      int       `json:"id"`
-	EntryID int       `json:"entry"`
-	Time    time.Time `json:"time"`
-	Text    string    `json:"text"`
-}
-
-// State is the state of the UI.
+// State is the state of the UI. The order and follow fields replace "newest" and
+// "follow", whose saved values were just the defaults of older versions.
 type State struct {
-	Filter     string        `json:"filter"`
-	HideStatic bool          `json:"hideStatic"`
-	Newest     bool          `json:"newest"`
-	Follow     bool          `json:"follow"`
-	Pretty     bool          `json:"pretty"`
-	ShowCurl   bool          `json:"showCurl"`
-	Selected   int           `json:"selected"`
-	Focus      int           `json:"focus"`
-	Offsets    [2]int        `json:"offsets"`
-	Rules      history.Rules `json:"rules"`
+	Filter      string        `json:"filter"`
+	HideStatic  bool          `json:"hideStatic"`
+	OldestFirst bool          `json:"oldestFirst"`
+	FollowOff   bool          `json:"followOff"`
+	Pretty      bool          `json:"pretty"`
+	Selected    int           `json:"selected"`
+	Focus       int           `json:"focus"`
+	Offsets     [2]int        `json:"offsets"`
+	Rules       history.Rules `json:"rules"`
 }
 
 // rawBytes is a JSON string when it is text, which compresses much better and
@@ -125,14 +100,12 @@ func EntryRecord(e *history.Entry) Record {
 
 // Session is the content of a file.
 type Session struct {
-	Entries  []*history.Entry
-	Index    map[int]int
-	Curls    map[int]Curl
-	Commands []Command
-	State    *State
+	Entries []*history.Entry
+	Index   map[int]int
+	State   *State
 }
 
-func newSession() *Session { return &Session{Index: map[int]int{}, Curls: map[int]Curl{}} }
+func newSession() *Session { return &Session{Index: map[int]int{}} }
 
 // LastID returns the highest entry ID.
 func (s *Session) LastID() int {
@@ -156,21 +129,6 @@ func (s *Session) apply(r Record) {
 		}
 		s.Index[e.ID] = len(s.Entries)
 		s.Entries = append(s.Entries, e)
-	case r.Curl != nil:
-		if r.Curl.Text == "" {
-			delete(s.Curls, r.Curl.ID)
-		} else {
-			s.Curls[r.Curl.ID] = *r.Curl
-		}
-	case r.Command != nil:
-		s.Commands = append(s.Commands, *r.Command)
-	case r.Forget != 0:
-		for i, c := range s.Commands {
-			if c.ID == r.Forget {
-				s.Commands = append(s.Commands[:i], s.Commands[i+1:]...)
-				break
-			}
-		}
 	case r.State != nil:
 		s.State = r.State
 	}

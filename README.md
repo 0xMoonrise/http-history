@@ -1,8 +1,7 @@
 # http-history
 
 An intercepting HTTP/HTTPS proxy with a terminal UI. It records the traffic,
-lets you browse and filter it, turns any request into an editable curl command,
-and saves everything to a single compressed file.
+lets you browse and filter it, and saves everything to a single compressed file.
 
 ## Install
 
@@ -15,7 +14,7 @@ go mod tidy && go build ./cmd/http-history    # Go 1.26+
 ```sh
 ./http-history ~/path/to/Project1/ProjectName.gzip         # create or continue a session
 ./http-history ~/path/to/Project1/ProjectName.gzip -view   # browse only, no proxy
-./http-history -l 127.0.0.1:9090 -curl-args "-k"           # other port, default curl flags
+./http-history -l 127.0.0.1:9090                           # other port
 ```
 
 ### Browser setup
@@ -41,15 +40,23 @@ Press `?` for the full list.
 | `l` | scope, blacklist, extensions and browser noise |
 | `x` / `a` | blacklist the host of the selected request / add it to the scope |
 | `tab` | list / request / response |
-| `c` | show the request as curl |
-| `e` | edit the curl command: `ctrl+s` copy and log, `ctrl+z` undo, `alt+z` redo, `ctrl+r` original, `esc` done |
-| `y` | copy the curl command and log it |
-| `C` | log of copied commands, `Y` copies it all as a script |
+| `ctrl+up` / `ctrl+down` | page up / down, in the list and in the messages |
+| `f` / `o` | follow the latest request / reverse the order |
+| `c` | in the list, copy the URL; in a message, select text to copy (below) |
+| `Y` / `u` | copy the raw message / the URL |
 | `ctrl+x` | export the raw request to a `.req` file |
 | `ctrl+o` | save now |
 
-Commands are only copied, never executed. `●` in the list marks requests with an
-edited or copied command.
+The latest request stays at the top and selected as new ones arrive. Moving away from the
+latest one stops that, and going back to it (`g`) resumes. It also pauses while a
+message has the focus.
+
+### Copying part of a message
+
+`c` in a request or response shows a cursor. Move it with the arrows, `home` and `end`,
+and hold `shift` to select, or `ctrl+shift` to select by words. `ctrl+a` selects
+everything, `c` copies the selection and `esc` leaves. Lines wrapped on the screen are
+copied as one.
 
 ## Scope and blacklist
 
@@ -78,14 +85,12 @@ sqlmap -r login.req --force-ssl
 ffuf -request login.req -request-proto https -w words.txt
 ```
 
-The file does not say whether the request used HTTPS, hence those flags. The export
-is always the original request, not the edited curl command.
+The file does not say whether the request used HTTPS, hence those flags.
 
 ## Session file
 
-Gzip compressed JSON lines: `zcat ProjectName.gzip | jq .` works. It holds the traffic,
-the edited curl commands, the command log and the state of the UI (filter,
-selection, options). It is saved every minute, with
+Gzip compressed JSON lines: `zcat ProjectName.gzip | jq .` works. It holds the traffic
+and the state of the UI (filter, selection, options). It is saved every minute, with
 `ctrl+o` and on exit, so a crash loses at most the last minute. The file contains cookies and passwords; it is created with mode 0600.
 
 ## Limits
@@ -104,7 +109,6 @@ internal/httpmsg     raw HTTP message parsing
 internal/history     entries and filters
 internal/proxy       intercepting proxy and CA
 internal/session     session file
-internal/curl        request to curl command
 internal/tui         terminal interface
 internal/wiretest    test helpers
 ```

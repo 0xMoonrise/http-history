@@ -1,5 +1,5 @@
 // http-history is an intercepting proxy with a terminal UI to browse the
-// captured traffic and turn requests into curl commands.
+// captured traffic.
 package main
 
 import (
@@ -24,7 +24,6 @@ func main() {
 func run() error {
 	listen := flag.String("l", "127.0.0.1:8080", "proxy listen `address`")
 	view := flag.Bool("view", false, "only browse the session, do not start the proxy")
-	curlArgs := flag.String("curl-args", "", "options added to every new curl command, e.g. \"-k -L\"")
 	flag.Usage = func() {
 		fmt.Fprint(flag.CommandLine.Output(), "usage: http-history [flags] [session.gzip]\n\n"+
 			"The session file is created if it does not exist, and continued if it does.\n\n")
@@ -35,7 +34,7 @@ func run() error {
 		return err
 	}
 
-	cfg := tui.Config{Events: proxy.NewQueue(), CurlArgs: *curlArgs}
+	cfg := tui.Config{Events: proxy.NewQueue()}
 	if path != "" {
 		if cfg.Store, cfg.Session, err = session.Open(path); err != nil {
 			return err

@@ -6,7 +6,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/0xMoonrise/http-history/internal/curl"
 	"github.com/0xMoonrise/http-history/internal/history"
 	"github.com/0xMoonrise/http-history/internal/proxy"
 	"github.com/0xMoonrise/http-history/internal/session"
@@ -34,29 +33,19 @@ type model struct {
 	source    string
 	proxyAddr string
 	caPath    string
-	curlArg   string
 
-	entries  []*history.Entry // by arrival
-	index    map[int]int
-	visible  []*history.Entry
-	curls    map[int]session.Curl // edited commands by entry ID
-	commands []session.Command    // log of copied commands
-
-	editor    *editor         // not nil while editing a command
-	editID    int             // entry whose command is being edited
-	editors   map[int]*editor // closed editors keep their undo history
-	logOpen   bool
-	logCursor int
+	entries []*history.Entry // by arrival
+	index   map[int]int
+	visible []*history.Entry
 
 	filterText string
 	filter     history.Filter
 	hideStatic bool
 	rules      history.Rules
 	matcher    history.Matcher // compiled rules
-	pinned     int             // entry shown despite the filters, 0 if none
 	panel      *rulesPanel     // not nil while editing the rules
 	newest     bool            // newest first
-	follow     bool
+	follow     bool            // keep the latest entry selected, see following
 
 	cursor, top int
 	selected    int // entry ID, 0 if none
@@ -64,10 +53,10 @@ type model struct {
 	focus    focus
 	zoom     bool
 	pretty   bool
-	showCurl bool // request pane shows the curl command
 	help     bool
-	panes    [2]pane // request, response
-	renderID int     // identifies the latest render
+	panes    [2]pane    // request, response
+	sel      *selection // not nil while selecting text in a message
+	renderID int        // identifies the latest render
 
 	input     textinput.Model
 	inputFor  string // "", "filter", "search" or the question being asked
@@ -103,11 +92,10 @@ type (
 	}
 )
 
-func newModel(events *proxy.Queue, curlArgs string) *model {
+func newModel(events *proxy.Queue) *model {
 	return &model{
-		events: events, curlArg: curlArgs,
-		index: map[int]int{}, curls: map[int]session.Curl{}, editors: map[int]*editor{},
-		hideStatic: true, newest: true, pretty: true,
+		events: events, index: map[int]int{},
+		hideStatic: true, newest: true, follow: true, pretty: true,
 		panes: [2]pane{{hit: -1}, {hit: -1}},
 		input: textinput.New(),
 	}
@@ -134,9 +122,6 @@ func (m *model) upsert(e *history.Entry) {
 }
 
 func (m *model) accepts(e *history.Entry) bool {
-	if e.ID == m.pinned {
-		return true
-	}
 	static := m.hideStatic && history.IsStatic(e) && !m.matcher.Wants(e)
 	return !static && m.matcher.Allows(e) && m.filter.Matches(e)
 }
@@ -148,7 +133,9 @@ func (m *model) refilter() {
 	m.rebuild()
 }
 
-// rebuild recomputes the visible list, keeping the selected entry in place.
+// rebuild recomputes the visible list. It selects the latest entry when
+// following, and otherwise keeps the selected one. A list scrolled away from the
+// top stays still when entries arrive above it.
 func (m *model) rebuild() {
 	m.visible = m.visible[:0]
 	for i := range m.entries {
@@ -160,14 +147,14 @@ func (m *model) rebuild() {
 			m.visible = append(m.visible, e)
 		}
 	}
-	if m.follow {
-		m.cursor = 0
-		if !m.newest {
-			m.cursor = len(m.visible) - 1
-		}
+	if m.following() {
+		m.cursor = m.latest()
 	} else {
 		for i, e := range m.visible {
 			if e.ID == m.selected {
+				if m.top > 0 {
+					m.top += i - m.cursor
+				}
 				m.cursor = i
 				break
 			}
@@ -175,6 +162,18 @@ func (m *model) rebuild() {
 	}
 	m.clampCursor()
 }
+
+// latest is the position of the most recent visible entry.
+func (m *model) latest() int {
+	if m.newest {
+		return 0
+	}
+	return max(0, len(m.visible)-1)
+}
+
+// following reports whether new entries take the selection. It pauses while a
+// message has the focus, so that it is not replaced while being read.
+func (m *model) following() bool { return m.follow && m.focus == onList }
 
 func (m *model) clampCursor() {
 	m.cursor = max(0, min(m.cursor, len(m.visible)-1))
@@ -195,29 +194,15 @@ func (m *model) current() *history.Entry {
 	return nil
 }
 
-// command is the curl command for e, including the user's edits.
-func (m *model) command(e *history.Entry) string {
-	if c, ok := m.curls[e.ID]; ok {
-		return c.Text
-	}
-	return curl.Command(e, m.curlArg)
-}
-
-// curlOnly reports whether the curl command takes the place of both messages.
-func (m *model) curlOnly() bool { return m.editor != nil || m.showCurl }
-
 func (m *model) narrow() bool { return m.width < 110 }
 
-// bodyHeight excludes the status and help lines.
-func (m *model) bodyHeight() int { return max(m.height-2, 4) }
+// bodyHeight excludes the status line.
+func (m *model) bodyHeight() int { return max(m.height-1, 4) }
 
 func (m *model) listHeight() int { return max(m.bodyHeight()*2/5-1, 1) } // minus column titles
 
 func (m *model) paneSize() (w, h int) {
 	w, h = m.width, m.bodyHeight()-1
-	if m.curlOnly() && !m.zoom {
-		return max(w, 10), max(h-m.listHeight()-1, 1)
-	}
 	if !m.zoom {
 		h -= m.listHeight() + 1
 		if !m.narrow() {
@@ -238,23 +223,15 @@ func (m *model) refresh() tea.Cmd {
 func (m *model) render() tea.Cmd {
 	e := m.current()
 	if e == nil || m.width == 0 {
-		m.panes = [2]pane{{hit: -1}, {hit: -1}}
+		m.panes, m.sel = [2]pane{{hit: -1}, {hit: -1}}, nil
 		return nil
 	}
-	id, pretty, showCurl := m.renderID, m.pretty, m.showCurl
+	id, pretty := m.renderID, m.pretty
 	w, _ := m.paneSize()
 	w-- // gutter for search matches
-	cmd := ""
-	if showCurl {
-		cmd = m.command(e)
-	}
 	return func() tea.Msg {
 		out := renderedMsg{id: id}
-		if showCurl {
-			out.panes[0] = wrap(highlight(clean(cmd), "bash"), w)
-		} else {
-			out.panes[0] = renderMessage(e.Req, true, pretty, w)
-		}
+		out.panes[0] = renderMessage(e.Req, true, pretty, w)
 		if e.Note != "" {
 			out.panes[1] = wrap(plainLines(clean(e.Note), colWarn), w)
 		}

@@ -81,3 +81,26 @@ func loadSession(path string) (*Session, error) {
 	}
 	return s, nil
 }
+
+// Files of older versions have curl commands and did not follow by default.
+func TestSessionFromOlderVersion(t *testing.T) {
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write([]byte(`{"format":"http-history","version":1}
+{"entry":{"id":1,"host":"example.com","port":80,"req":"GET / HTTP/1.1\r\n\r\n"}}
+{"curl":{"id":1,"text":"curl x","undo":[{"text":"curl","row":0,"col":0}]}}
+{"command":{"id":1,"entry":1,"time":"2025-01-01T00:00:00Z","text":"curl x"}}
+{"forget":1}
+{"state":{"filter":"a","newest":true,"follow":false,"showCurl":true,"selected":1}}
+`))
+	w.Close()
+	p := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(p, gz.Bytes(), 0o600)
+	s, err := loadSession(p)
+	if err != nil || len(s.Entries) != 1 || s.State == nil || s.State.Filter != "a" {
+		t.Fatalf("%v %+v", err, s)
+	}
+	if s.State.OldestFirst || s.State.FollowOff {
+		t.Error("the latest request is not first and followed")
+	}
+}

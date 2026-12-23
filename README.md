@@ -6,7 +6,7 @@ lets you browse and filter it, and saves everything to a single compressed file.
 ## Install
 
 ```sh
-go mod tidy && go build ./cmd/http-history    # Go 1.26+
+go mod tidy && go build .    # Go 1.26+
 ```
 
 ## Use

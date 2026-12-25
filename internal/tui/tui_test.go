@@ -431,3 +431,59 @@ func TestSelection(t *testing.T) {
 		t.Error("the selection outlived its text")
 	}
 }
+
+func TestNoiseLeavesNoGaps(t *testing.T) {
+	m := newModel(proxy.NewQueue())
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	arrive := func(id int, host string) {
+		e := sampleEntry(id, "/")
+		e.Host = host
+		m.Update(eventsMsg{{Entry: e}})
+	}
+	arrive(1, "example.com")
+	arrive(2, "detectportal.firefox.com")
+	arrive(3, "example.com")
+	arrive(4, "update.googleapis.com")
+	arrive(5, "example.com")
+	arrive(3, "example.com") // its response
+	check := func(m *model, want ...int) {
+		t.Helper()
+		var got []int
+		for _, e := range m.visible {
+			got = append(got, e.Number)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("numbers %v, want %v", got, want)
+		}
+	}
+	check(m, 3, 2, 1)
+	m.setFilter("host:example")
+	check(m, 3, 2, 1)
+	m.setFilter("")
+	r := m.rules
+	r.ShowNoise = true
+	m.setRules(r)
+	check(m, 3, 0, 2, 0, 1)
+	for _, l := range strings.Split(m.View(), "\n") {
+		if n := lipgloss.Width(l); n > 120 {
+			t.Errorf("line of %d cells: %q", n, l)
+		}
+	}
+
+	file := filepath.Join(t.TempDir(), "s.gzip")
+	st, _, err := session.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close(m.records())
+	s, err := readCopy(t, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := newModel(proxy.NewQueue())
+	m2.restore(s)
+	check(m2, 3, 0, 2, 0, 1)
+	m2.upsert(sampleEntry(6, "/"))
+	m2.rebuild()
+	check(m2, 4, 3, 0, 2, 0, 1)
+}

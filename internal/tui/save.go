@@ -15,6 +15,9 @@ import (
 
 func (m *model) restore(s *session.Session) {
 	m.entries, m.index = s.Entries, s.Index
+	for _, e := range m.entries {
+		m.number(e)
+	}
 	if st := s.State; st != nil {
 		m.filterText, m.filter = st.Filter, history.ParseFilter(st.Filter)
 		m.hideStatic, m.newest, m.follow = st.HideStatic, !st.OldestFirst, !st.FollowOff

@@ -34,9 +34,10 @@ type model struct {
 	proxyAddr string
 	caPath    string
 
-	entries []*history.Entry // by arrival
-	index   map[int]int
-	visible []*history.Entry
+	entries  []*history.Entry // by arrival
+	numbered int              // entries with a number, see number
+	index    map[int]int
+	visible  []*history.Entry
 
 	filterText string
 	filter     history.Filter
@@ -114,11 +115,22 @@ func (m *model) nextEvents() tea.Cmd {
 func (m *model) upsert(e *history.Entry) {
 	e.Match = m.accepts(e)
 	if i, ok := m.index[e.ID]; ok {
+		e.Number = m.entries[i].Number
 		m.entries[i] = e
 		return
 	}
+	m.number(e)
 	m.index[e.ID] = len(m.entries)
 	m.entries = append(m.entries, e)
+}
+
+// number gives a new entry its position. Background traffic of browsers gets
+// none, so that it leaves no gaps in the list.
+func (m *model) number(e *history.Entry) {
+	if !history.IsNoise(e) {
+		m.numbered++
+		e.Number = m.numbered
+	}
 }
 
 func (m *model) accepts(e *history.Entry) bool {

@@ -432,7 +432,7 @@ func (m *model) view(e *history.Entry) tea.Cmd {
 	}
 	msg := httpmsg.Parse(raw)
 	data := append(append([]byte{}, raw[:len(raw)-len(msg.Body)]...), msg.Decoded()...)
-	file, err := tempFile(fmt.Sprintf("message-%d.http", e.ID), data)
+	file, err := tempFile(fmt.Sprintf("message-%d.http", e.Number), data)
 	if err != nil {
 		m.fail(err)
 		return nil

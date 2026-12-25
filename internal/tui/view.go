@@ -33,7 +33,7 @@ func fit(s string, w int) string {
 	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
 }
 
-func right(s string, w int) string { return strings.Repeat(" ", max(0, w-len(s))) + s }
+func right(s string, w int) string { return strings.Repeat(" ", max(0, w-ansi.StringWidth(s))) + s }
 
 func (m *model) View() string {
 	if m.width == 0 {
@@ -92,6 +92,10 @@ func (m *model) viewList() string {
 			continue
 		}
 		e := m.visible[i]
+		number := "·" // background traffic, when shown
+		if e.Number > 0 {
+			number = strconv.Itoa(e.Number)
+		}
 		status, length, clock, params := "", "", "", ""
 		if e.Status > 0 {
 			status = strconv.Itoa(e.Status)
@@ -109,11 +113,11 @@ func (m *model) viewList() string {
 			if m.focus != onList {
 				st = stSelDim
 			}
-			lines = append(lines, st.Render(cells(strconv.Itoa(e.ID), method, host, url, params, status, length, e.MIME, clock)))
+			lines = append(lines, st.Render(cells(number, method, host, url, params, status, length, e.MIME, clock)))
 			continue
 		}
 		color := func(s, c string) string { return sgr(c) + s + "\x1b[0m" }
-		lines = append(lines, cells(strconv.Itoa(e.ID), color(fit(method, 7), methodColor(e.Method)), color(fit(host, hostW), colDim), url,
+		lines = append(lines, cells(number, color(fit(method, 7), methodColor(e.Method)), color(fit(host, hostW), colDim), url,
 			params, color(status, statusColor(e.Status)), length, e.MIME, color(clock, colDim)))
 	}
 	return strings.Join(lines, "\n")

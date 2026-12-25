@@ -13,6 +13,8 @@ require (
 	github.com/mattn/go-runewidth v0.0.27
 )
 
+require github.com/klauspost/compress v1.21.0
+
 require (
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/charmbracelet/colorprofile v0.4.1 // indirect

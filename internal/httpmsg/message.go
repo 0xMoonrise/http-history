@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 const maxDecoded = 10 << 20
@@ -95,6 +96,12 @@ func (m Message) Decoded() []byte {
 			r, err = zlib.NewReader(bytes.NewReader(b))
 		case "br":
 			r = brotli.NewReader(bytes.NewReader(b))
+		case "zstd":
+			var zr *zstd.Decoder
+			if zr, err = zstd.NewReader(bytes.NewReader(b), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true)); err == nil {
+				defer zr.Close()
+				r = zr
+			}
 		default:
 			continue
 		}

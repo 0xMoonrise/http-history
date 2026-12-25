@@ -34,10 +34,9 @@ type model struct {
 	proxyAddr string
 	caPath    string
 
-	entries  []*history.Entry // by arrival
-	numbered int              // entries with a number, see number
-	index    map[int]int
-	visible  []*history.Entry
+	entries []*history.Entry // by arrival
+	index   map[int]int
+	visible []*history.Entry
 
 	filterText string
 	filter     history.Filter
@@ -113,34 +112,26 @@ func (m *model) nextEvents() tea.Cmd {
 }
 
 func (m *model) upsert(e *history.Entry) {
-	e.Match = m.accepts(e)
+	m.classify(e)
 	if i, ok := m.index[e.ID]; ok {
-		e.Number = m.entries[i].Number
 		m.entries[i] = e
 		return
 	}
-	m.number(e)
 	m.index[e.ID] = len(m.entries)
 	m.entries = append(m.entries, e)
 }
 
-// number gives a new entry its position. Background traffic of browsers gets
-// none, so that it leaves no gaps in the list.
-func (m *model) number(e *history.Entry) {
-	if !history.IsNoise(e) {
-		m.numbered++
-		e.Number = m.numbered
-	}
-}
-
-func (m *model) accepts(e *history.Entry) bool {
+// classify decides whether e is hidden by the rules or as a static file, and
+// whether it matches the filter.
+func (m *model) classify(e *history.Entry) {
 	static := m.hideStatic && history.IsStatic(e) && !m.matcher.Wants(e)
-	return !static && m.matcher.Allows(e) && m.filter.Matches(e)
+	e.Allowed = !static && m.matcher.Allows(e)
+	e.Match = e.Allowed && m.filter.Matches(e)
 }
 
 func (m *model) refilter() {
 	for _, e := range m.entries {
-		e.Match = m.accepts(e)
+		m.classify(e)
 	}
 	m.rebuild()
 }
@@ -148,7 +139,18 @@ func (m *model) refilter() {
 // rebuild recomputes the visible list. It selects the latest entry when
 // following, and otherwise keeps the selected one. A list scrolled away from the
 // top stays still when entries arrive above it.
+//
+// Entries are numbered by arrival, skipping the ones that the rules hide. The
+// filter does not count, so that searching does not change the numbers.
 func (m *model) rebuild() {
+	n := 0
+	for _, e := range m.entries {
+		e.Number = 0
+		if e.Allowed {
+			n++
+			e.Number = n
+		}
+	}
 	m.visible = m.visible[:0]
 	for i := range m.entries {
 		e := m.entries[i]

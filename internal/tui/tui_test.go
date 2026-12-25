@@ -432,7 +432,7 @@ func TestSelection(t *testing.T) {
 	}
 }
 
-func TestNoiseLeavesNoGaps(t *testing.T) {
+func TestHiddenLeavesNoGaps(t *testing.T) {
 	m := newModel(proxy.NewQueue())
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	arrive := func(id int, host string) {
@@ -446,6 +446,17 @@ func TestNoiseLeavesNoGaps(t *testing.T) {
 	arrive(4, "update.googleapis.com")
 	arrive(5, "example.com")
 	arrive(3, "example.com") // its response
+	css := sampleEntry(6, "/a.css")
+	css.Resp, css.MIME = nil, ""
+	m.Update(eventsMsg{{Entry: css.Finish()}})
+	image := sampleEntry(7, "/logo") // known to be static once it is answered
+	image.Resp, image.MIME = nil, ""
+	m.Update(eventsMsg{{Entry: image}})
+	arrive(8, "blocked.com")
+	arrive(9, "example.com")
+	answered := sampleEntry(7, "/logo")
+	answered.Resp = []byte("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\nx")
+	m.Update(eventsMsg{{Entry: answered.Finish()}})
 	check := func(m *model, want ...int) {
 		t.Helper()
 		var got []int
@@ -456,14 +467,17 @@ func TestNoiseLeavesNoGaps(t *testing.T) {
 			t.Errorf("numbers %v, want %v", got, want)
 		}
 	}
-	check(m, 3, 2, 1)
-	m.setFilter("host:example")
-	check(m, 3, 2, 1)
+	check(m, 5, 4, 3, 2, 1)
+	m.setFilter("host:blocked")
+	check(m, 4) // the filter does not renumber
 	m.setFilter("")
 	r := m.rules
+	r.Blacklist = "blocked"
+	m.setRules(r)
+	check(m, 4, 3, 2, 1)
 	r.ShowNoise = true
 	m.setRules(r)
-	check(m, 3, 0, 2, 0, 1)
+	check(m, 6, 5, 4, 3, 2, 1)
 	for _, l := range strings.Split(m.View(), "\n") {
 		if n := lipgloss.Width(l); n > 120 {
 			t.Errorf("line of %d cells: %q", n, l)
@@ -482,8 +496,8 @@ func TestNoiseLeavesNoGaps(t *testing.T) {
 	}
 	m2 := newModel(proxy.NewQueue())
 	m2.restore(s)
-	check(m2, 3, 0, 2, 0, 1)
-	m2.upsert(sampleEntry(6, "/"))
+	check(m2, 6, 5, 4, 3, 2, 1)
+	m2.upsert(sampleEntry(10, "/"))
 	m2.rebuild()
-	check(m2, 4, 3, 0, 2, 0, 1)
+	check(m2, 7, 6, 5, 4, 3, 2, 1)
 }

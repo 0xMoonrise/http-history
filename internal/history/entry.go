@@ -27,7 +27,8 @@ type Entry struct {
 	MIME, Ext           string
 	Params              bool
 
-	Number   int    // position shown in the list, 0 for background traffic
+	Allowed  bool   // not hidden by the rules or as a static file
+	Number   int    // position among the allowed entries, 0 for the others
 	Match    bool   // result of the active filter
 	bodyText []byte // lowercased decoded response, cached by the filter
 }

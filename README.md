@@ -68,10 +68,12 @@ copied as one.
 - **Extensions**: `.php,.js,.jsx` to show only those, or to hide them. Each item can
   be a regex such as `php\d?`, and `none` stands for paths without extension.
 - **Background traffic** of browsers and systems (captive portal checks, updates,
-  telemetry, OCSP) is hidden by default. It does not take up numbers in the `#` column. The list is in `internal/history/noise.go`.
+  telemetry, OCSP) is hidden by default. The list is in
+  `internal/history/noise.go`.
 
 Regexes ignore case and use Go syntax, which has no lookaheads. `#` starts a comment.
-Hidden requests are still forwarded and recorded.
+Hidden requests are still forwarded and recorded, but the `#` column only counts
+the ones shown. It ignores the `/` filter, so searching does not change the numbers.
 
 ## Exporting requests
 

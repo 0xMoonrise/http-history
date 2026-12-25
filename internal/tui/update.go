@@ -18,6 +18,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.helpTop = 0
 		m.input.Width = max(msg.Width-24, 10)
 		m.clampCursor()
 		return m, m.refresh()
@@ -274,7 +275,7 @@ func (m *model) setFocus(f focus) tea.Cmd {
 
 func (m *model) key(k string) tea.Cmd {
 	if m.help {
-		m.help = false
+		m.helpKey(k)
 		return nil
 	}
 	m.note = ""
@@ -291,8 +292,8 @@ func (m *model) key(k string) tea.Cmd {
 	switch k {
 	case "q":
 		return m.quit()
-	case "?":
-		m.help = true
+	case "?", "h":
+		m.help, m.helpTop = true, 0
 	case "j", "down":
 		return m.move(1)
 	case "k", "up":

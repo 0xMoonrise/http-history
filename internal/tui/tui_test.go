@@ -524,3 +524,39 @@ func TestArrowsGoAround(t *testing.T) {
 		t.Errorf("focus %d, zoom %v", m.focus, m.zoom)
 	}
 }
+
+func TestHelp(t *testing.T) {
+	m := newModel(proxy.NewQueue())
+	m.proxyAddr = "127.0.0.1:8080"
+	press := func(k string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}) }
+	view := func() string {
+		t.Helper()
+		v := m.View()
+		if n := len(strings.Split(v, "\n")); n != m.height {
+			t.Errorf("%d lines in a screen of %d", n, m.height)
+		}
+		return v
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	press("h")
+	if v := view(); !strings.Contains(v, "Navigation") || strings.Contains(v, "through the proxy") {
+		t.Errorf("not at the start:\n%s", v)
+	}
+	for range 10 {
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlDown})
+	}
+	if v := view(); !m.help || !strings.Contains(v, "through the proxy") {
+		t.Errorf("not at the end:\n%s", v)
+	}
+	if press("h"); m.help {
+		t.Error("h did not close it")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 60}) // everything fits
+	press("?")
+	if v := view(); !strings.Contains(v, "Navigation") || !strings.Contains(v, "through the proxy") {
+		t.Errorf("incomplete:\n%s", v)
+	}
+	if press("j"); m.help {
+		t.Error("nothing to scroll, but it stayed open")
+	}
+}

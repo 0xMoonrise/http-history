@@ -54,6 +54,7 @@ type model struct {
 	zoom     bool
 	pretty   bool
 	help     bool
+	helpTop  int        // first line shown of the help
 	panes    [2]pane    // request, response
 	sel      *selection // not nil while selecting text in a message
 	renderID int        // identifies the latest render

@@ -82,7 +82,7 @@ func (m *model) viewList() string {
 			if i == 0 {
 				line = "  no requests to show"
 				if len(m.entries) == 0 && m.proxyAddr != "" {
-					line = "  waiting for traffic: set " + m.proxyAddr + " as the HTTP and HTTPS proxy, ? for help"
+					line = "  waiting for traffic: set " + m.proxyAddr + " as the HTTP and HTTPS proxy, h for help"
 				}
 				if len(m.entries) > 0 {
 					line += fmt.Sprintf(" (%d hidden by filters)", len(m.entries))
@@ -209,12 +209,50 @@ func (m *model) viewStatus() string {
 	return fit(s, m.width)
 }
 
-func (m *model) viewHelp() string {
+func (m *model) helpLines() []string {
 	s := helpText
 	if m.proxyAddr != "" {
 		s += "\n\n  Proxy  " + m.proxyAddr + "\n  CA     " + m.caPath + "\n         or open http://" + proxy.OwnHost + "/ through the proxy"
 	}
-	return s
+	return strings.Split(s, "\n")
+}
+
+// viewHelp leaves the last line for how to close it.
+func (m *model) viewHelp() string {
+	lines, h := m.helpLines(), max(m.height-1, 1)
+	keys := "  any key closes"
+	if len(lines) > h {
+		lines = lines[m.helpTop:min(m.helpTop+h, len(lines))]
+		keys = "  arrows and page keys scroll, any other key closes"
+	}
+	out := make([]string, h)
+	copy(out, lines)
+	for i := range out {
+		out[i] = fit(out[i], m.width)
+	}
+	return strings.Join(append(out, stDim.Render(fit(keys, m.width))), "\n")
+}
+
+// helpKey scrolls the help if it does not fit, and otherwise closes it.
+func (m *model) helpKey(k string) {
+	h := max(m.height-1, 1)
+	last := max(0, len(m.helpLines())-h)
+	delta := 0
+	switch k {
+	case "down", "j":
+		delta = 1
+	case "up", "k":
+		delta = -1
+	case "pgdown", "ctrl+down", " ", "ctrl+d":
+		delta = h
+	case "pgup", "ctrl+up", "ctrl+u":
+		delta = -h
+	}
+	if delta == 0 || last == 0 {
+		m.help = false
+		return
+	}
+	m.helpTop = max(0, min(m.helpTop+delta, last))
 }
 
 const helpText = `http-history
@@ -252,5 +290,4 @@ const helpText = `http-history
 
   Session
     ctrl+o  save now. It is also saved every minute and on exit.
-
-  Press any key to close.`
+    h or ?  this help             q  quit`

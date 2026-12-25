@@ -32,14 +32,16 @@ use a separate browser profile for testing.
 
 ## Keys
 
-Press `?` for the full list.
+Press `h` (or `?`) for the full list. If it does not fit on the screen, the arrows and
+the page keys scroll it; any other key closes it.
 
 | Key | Action |
 |---|---|
+| `h` | help |
 | `/` | filter: `host:example status:4xx method:post -mime:script resp:"csrf"` |
 | `l` | scope, blacklist, extensions and browser noise |
 | `x` / `a` | blacklist the host of the selected request / add it to the scope |
-| `tab` | list / request / response |
+| `tab`, `left` / `right` | go around list, request and response |
 | `ctrl+up` / `ctrl+down` | page up / down, in the list and in the messages |
 | `f` / `o` | follow the latest request / reverse the order |
 | `c` | in the list, copy the URL; in a message, select text to copy (below) |

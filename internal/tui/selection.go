@@ -76,8 +76,8 @@ func (m *model) showCursor() {
 func (m *model) selectionKey(k string) tea.Cmd {
 	s, e := m.sel, m.sel.ed
 	switch k {
-	case "?":
-		m.help = true
+	case "?", "h":
+		m.help, m.helpTop = true, 0
 		return nil
 	case "esc":
 		m.sel = nil

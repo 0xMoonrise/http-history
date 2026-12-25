@@ -501,3 +501,26 @@ func TestHiddenLeavesNoGaps(t *testing.T) {
 	m2.rebuild()
 	check(m2, 7, 6, 5, 4, 3, 2, 1)
 }
+
+func TestArrowsGoAround(t *testing.T) {
+	m := newModel(proxy.NewQueue())
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.Update(eventsMsg{{Entry: sampleEntry(1, "/")}})
+	for _, step := range []struct {
+		key  tea.KeyType
+		want focus
+	}{
+		{tea.KeyRight, onRequest}, {tea.KeyRight, onResponse}, {tea.KeyRight, onList},
+		{tea.KeyLeft, onResponse}, {tea.KeyLeft, onRequest}, {tea.KeyLeft, onList},
+	} {
+		if m.Update(tea.KeyMsg{Type: step.key}); m.focus != step.want {
+			t.Errorf("%v: focus %d, want %d", step.key, m.focus, step.want)
+		}
+	}
+	// Going around from a zoomed response shows the list again.
+	m.setFocus(onResponse)
+	m.toggleZoom()
+	if m.Update(tea.KeyMsg{Type: tea.KeyRight}); m.focus != onList || m.zoom {
+		t.Errorf("focus %d, zoom %v", m.focus, m.zoom)
+	}
+}

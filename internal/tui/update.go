@@ -327,14 +327,10 @@ func (m *model) key(k string) tea.Cmd {
 		return m.cycle(2)
 	case "l":
 		m.openRules()
-	case "left":
-		if m.focus > onList {
-			return m.setFocus(m.focus - 1)
-		}
+	case "left": // both arrows go around: list, request, response
+		return m.setFocus((m.focus + 2) % 3)
 	case "right":
-		if m.focus < onResponse {
-			return m.setFocus(m.focus + 1)
-		}
+		return m.setFocus((m.focus + 1) % 3)
 	case "enter":
 		if m.focus == onList {
 			return m.setFocus(onRequest)

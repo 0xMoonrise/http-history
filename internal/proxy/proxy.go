@@ -5,14 +5,11 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,52 +18,9 @@ import (
 )
 
 const (
-	maxHead    = 1 << 20
 	maxCapture = 10 << 20 // bytes of each message kept in the history
 	OwnHost    = "http-history"
 )
-
-// Event is what the proxy reports to the UI.
-type Event struct {
-	Entry *history.Entry
-	Err   string
-}
-
-// Queue is an unbounded event queue: the proxy must keep serving while the UI
-// is suspended by an external editor.
-type Queue struct {
-	mu    sync.Mutex
-	items []Event
-	ready chan struct{}
-}
-
-// NewQueue returns an empty queue.
-func NewQueue() *Queue { return &Queue{ready: make(chan struct{}, 1)} }
-
-func (q *Queue) push(ev Event) {
-	q.mu.Lock()
-	q.items = append(q.items, ev)
-	q.mu.Unlock()
-	select {
-	case q.ready <- struct{}{}:
-	default:
-	}
-}
-
-// Take blocks until there are events.
-func (q *Queue) Take() []Event {
-	<-q.ready
-	return q.Drain()
-}
-
-// Drain returns the queued events without blocking.
-func (q *Queue) Drain() []Event {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	items := q.items
-	q.items = nil
-	return items
-}
 
 // Proxy is an intercepting HTTP/1.1 proxy. It works on raw bytes instead of
 // net/http so that the history shows header order, case and duplicates exactly
@@ -101,216 +55,175 @@ func (p *Proxy) Serve(l net.Listener) {
 	}
 }
 
-type target struct {
-	host string
-	port int
-	tls  bool
-}
-
-func (t target) addr() string { return net.JoinHostPort(t.host, strconv.Itoa(t.port)) }
-
-func splitTarget(authority string, tls bool) (target, error) {
-	t := target{host: authority, port: 80, tls: tls}
-	if tls {
-		t.port = 443
-	}
-	if h, p, err := net.SplitHostPort(authority); err == nil {
-		n, err := strconv.ParseUint(p, 10, 16)
-		if err != nil {
-			return t, fmt.Errorf("bad port in %q", authority)
-		}
-		t.host, t.port = h, int(n)
-	}
-	t.host = strings.Trim(t.host, "[]")
-	if t.host == "" {
-		return t, errors.New("missing host")
-	}
-	return t, nil
-}
-
-type upstream struct {
-	net.Conn
+// client is a connection from a browser or another tool.
+type client struct {
+	*Proxy
+	conn   net.Conn
 	br     *bufio.Reader
-	to     target
-	notice string // certificate problem
+	tunnel *target   // destination inside a CONNECT tunnel, nil for plain proxy requests
+	up     *upstream // last server used, nil if none is open
 }
 
-// alive reports whether an idle connection can carry another request.
-func (u *upstream) alive() bool {
-	u.SetReadDeadline(time.Now().Add(time.Millisecond))
-	_, err := u.br.Peek(1)
-	u.SetReadDeadline(time.Time{})
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
-}
-
-func dial(t target) (*upstream, error) {
-	c, err := net.DialTimeout("tcp", t.addr(), 15*time.Second)
-	if err != nil {
-		return nil, err
+// handle serves requests from one client connection. tunnel is the destination
+// inside a CONNECT tunnel, nil for plain proxy requests.
+func (p *Proxy) handle(conn net.Conn, br *bufio.Reader, tunnel *target) {
+	c := &client{Proxy: p, conn: conn, br: br, tunnel: tunnel}
+	defer c.hangUp()
+	for c.serve() {
 	}
-	u := &upstream{Conn: c, to: t}
-	if t.tls {
-		// Test targets often have invalid certificates, so accept them, but say so.
-		tc := tls.Client(c, &tls.Config{ServerName: t.host, InsecureSkipVerify: true,
-			MinVersion: tls.VersionTLS10, NextProtos: []string{"http/1.1"}})
-		tc.SetDeadline(time.Now().Add(15 * time.Second))
-		if err := tc.Handshake(); err != nil {
-			c.Close()
+}
+
+// hangUp closes the connection to the server.
+func (c *client) hangUp() {
+	if c.up != nil {
+		c.up.Close()
+		c.up = nil
+	}
+}
+
+// serve handles one request, and reports whether the connection can carry more.
+func (c *client) serve() (more bool) {
+	head, err := readHead(c.br)
+	if err != nil {
+		return false
+	}
+	req := httpmsg.Parse(head)
+	method, uri, proto := httpmsg.ParseRequestLine(req.Start)
+	if proto == "" {
+		c.badRequest("malformed request line")
+		return false
+	}
+	if method == "CONNECT" && c.tunnel == nil {
+		c.connect(c.conn, c.br, uri)
+		return false
+	}
+	to, path, err := c.route(uri)
+	if err != nil {
+		c.badRequest(err.Error())
+		return false
+	}
+	if to.host == OwnHost {
+		c.ownPage(c.conn, path)
+		return false
+	}
+
+	if strings.EqualFold(req.Get("Expect"), "100-continue") {
+		io.WriteString(c.conn, "HTTP/1.1 100 Continue\r\n\r\n")
+	}
+	var body bytes.Buffer
+	if err := copyBody(&body, c.br, req, bodyNone); err != nil {
+		return false
+	}
+	start := method + " " + path + " " + proto
+	shown := rewriteHead(head, start, "proxy-connection", "proxy-authorization")
+	e := history.Entry{ID: int(c.lastID.Add(1)), Time: time.Now(), Host: to.host, Port: to.port, TLS: to.tls,
+		Req: truncate(shown, body.Bytes())}
+	c.record(e) // shown as pending until it is recorded again with the response
+
+	wire := append(rewriteHead(shown, start, "expect"), body.Bytes()...)
+	respHead, err := c.send(to, method, wire)
+	if err != nil {
+		e.Note = "no response: " + err.Error()
+		c.record(e)
+		reply(c.conn, "502 Bad Gateway", "text/plain", "http-history: "+err.Error()+"\n")
+		return false
+	}
+	e.Note = c.up.notice
+	return c.respond(e, method, respHead) && !closes(req, proto)
+}
+
+func (c *client) badRequest(reason string) {
+	reply(c.conn, "400 Bad Request", "text/plain", reason+"\n")
+}
+
+// route finds the server for a request target and the path to ask it for. A
+// request made to the proxy itself, as if it were a website, goes to OwnHost.
+func (c *client) route(uri string) (to target, path string, err error) {
+	scheme, rest, ok := strings.Cut(uri, "://")
+	if !ok || scheme != "http" && scheme != "https" { // only a path
+		if c.tunnel != nil {
+			return *c.tunnel, uri, nil
+		}
+		return target{host: OwnHost}, uri, nil
+	}
+	i := strings.IndexAny(rest, "/?")
+	if i < 0 {
+		i = len(rest)
+	}
+	authority, path := rest[:i], rest[i:]
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if c.tunnel != nil {
+		return *c.tunnel, path, nil
+	}
+	to, err = splitTarget(authority, scheme == "https")
+	return to, path, err
+}
+
+// send writes a request to the server and returns the head of its response. It
+// leaves the connection in c.up, reusing the previous one if possible.
+func (c *client) send(to target, method string, wire []byte) (head []byte, err error) {
+	if c.up != nil && (c.up.to != to || !c.up.alive()) {
+		c.hangUp()
+	}
+	// The server may close an idle connection just as it is reused. Then it is
+	// safe to try again, if the request does not change anything.
+	retry := c.up != nil && (method == "GET" || method == "HEAD" || method == "OPTIONS")
+	for {
+		if c.up == nil {
+			if c.up, err = dial(to); err != nil {
+				c.up = nil
+				return nil, err
+			}
+		}
+		if _, err = c.up.Write(wire); err == nil {
+			head, err = readFinalHead(c.up.br)
+		}
+		if err == nil {
+			return head, nil
+		}
+		c.hangUp()
+		if !retry {
 			return nil, err
 		}
-		tc.SetDeadline(time.Time{})
-		certs := tc.ConnectionState().PeerCertificates
-		opts := x509.VerifyOptions{DNSName: t.host, Intermediates: x509.NewCertPool()}
-		for _, ic := range certs[1:] {
-			opts.Intermediates.AddCert(ic)
-		}
-		if _, err := certs[0].Verify(opts); err != nil {
-			u.notice = "invalid server certificate: " + err.Error()
-		}
-		u.Conn = tc
+		retry = false
 	}
-	u.br = bufio.NewReader(u.Conn)
-	return u, nil
 }
 
-// handle serves requests from one client connection. fixed is the destination
-// inside a CONNECT tunnel, nil for plain proxy requests.
-func (p *Proxy) handle(c net.Conn, br *bufio.Reader, fixed *target) {
-	var up *upstream
-	defer func() {
-		if up != nil {
-			up.Close()
+// respond forwards the response to the client as it arrives and records it. It
+// reports whether the server allows more requests on the connection.
+func (c *client) respond(e history.Entry, method string, head []byte) (more bool) {
+	resp := httpmsg.Parse(head)
+	status := httpmsg.StatusCode(resp.Start)
+	capture := &capped{limit: maxCapture}
+	capture.Write(head)
+	_, err := c.conn.Write(head)
+	if err != nil || status == 101 {
+		e.Resp, e.Length = capture.buf, capture.total
+		c.record(e)
+		if err == nil { // the protocol changed, for example to WebSocket
+			tunnel(c.conn, c.br, c.up, c.up.br)
 		}
-	}()
-	for {
-		head, err := readHead(br)
-		if err != nil {
-			return
-		}
-		m := httpmsg.Parse(head)
-		method, uri, proto := httpmsg.ParseRequestLine(m.Start)
-		if proto == "" {
-			reply(c, "400 Bad Request", "text/plain", "malformed request line\n")
-			return
-		}
-
-		var to target
-		if fixed != nil {
-			to = *fixed
-		} else if method == "CONNECT" {
-			p.connect(c, br, uri)
-			return
-		}
-		if scheme, rest, ok := strings.Cut(uri, "://"); ok && (scheme == "http" || scheme == "https") {
-			i := strings.IndexAny(rest, "/?")
-			if i < 0 {
-				i = len(rest)
-			}
-			auth, path := rest[:i], rest[i:]
-			if !strings.HasPrefix(path, "/") {
-				path = "/" + path
-			}
-			if fixed == nil {
-				if to, err = splitTarget(auth, scheme == "https"); err != nil {
-					reply(c, "400 Bad Request", "text/plain", err.Error()+"\n")
-					return
-				}
-			}
-			uri = path
-		} else if fixed == nil { // opened directly, not as a proxy
-			p.ownPage(c, uri)
-			return
-		}
-		if to.host == OwnHost {
-			p.ownPage(c, uri)
-			return
-		}
-
-		if strings.EqualFold(m.Get("Expect"), "100-continue") {
-			io.WriteString(c, "HTTP/1.1 100 Continue\r\n\r\n")
-		}
-		var body bytes.Buffer
-		if err := copyBody(&body, br, m, bodyNone); err != nil {
-			return
-		}
-		start := method + " " + uri + " " + proto
-		shown := rewriteHead(head, start, "proxy-connection", "proxy-authorization")
-		e := history.Entry{ID: int(p.lastID.Add(1)), Time: time.Now(), Host: to.host, Port: to.port, TLS: to.tls,
-			Req: truncate(shown, body.Bytes())}
-		p.record(e)
-
-		wire := append(rewriteHead(head, start, "proxy-connection", "proxy-authorization", "expect"), body.Bytes()...)
-		if up != nil && (up.to != to || !up.alive()) {
-			up.Close()
-			up = nil
-		}
-		reused := up != nil
-		var rhead []byte
-		for {
-			if up == nil {
-				if up, err = dial(to); err != nil {
-					up = nil
-					break
-				}
-			}
-			if _, err = up.Write(wire); err == nil {
-				rhead, err = readFinalHead(up.br)
-			}
-			if err == nil {
-				break
-			}
-			up.Close()
-			up = nil
-			// The server may close an idle connection just as it is reused.
-			if !reused || method != "GET" && method != "HEAD" && method != "OPTIONS" {
-				break
-			}
-			reused = false
-		}
-		if err != nil {
-			e.Note = "no response: " + err.Error()
-			p.record(e)
-			reply(c, "502 Bad Gateway", "text/plain", "http-history: "+err.Error()+"\n")
-			return
-		}
-		e.Note = up.notice
-
-		rm := httpmsg.Parse(rhead)
-		status := httpmsg.StatusCode(rm.Start)
-		capture := &capped{limit: maxCapture}
-		capture.Write(rhead)
-		if _, err := c.Write(rhead); err != nil {
-			setResponse(&e, capture)
-			p.record(e)
-			return
-		}
-		if status == 101 {
-			setResponse(&e, capture)
-			p.record(e)
-			tunnel(c, br, up, up.br)
-			return
-		}
-		mode := bodyUntilClose
-		if method == "HEAD" || status == 204 || status == 304 {
-			mode = bodyForbidden
-		}
-		err = copyBody(io.MultiWriter(c, capture), up.br, rm, mode)
-		setResponse(&e, capture)
-		if err != nil {
-			e.Note = strings.TrimPrefix(e.Note+"; response interrupted: "+err.Error(), "; ")
-		}
-		p.record(e)
-		if err != nil || mode == bodyUntilClose && !framed(rm) || closes(m, proto) || closes(rm, rm.Start) {
-			return
-		}
+		return false
 	}
+
+	mode := bodyUntilClose
+	if method == "HEAD" || status == 204 || status == 304 {
+		mode = bodyForbidden
+	}
+	err = copyBody(io.MultiWriter(c.conn, capture), c.up.br, resp, mode)
+	e.Resp, e.Length = capture.buf, capture.total
+	if err != nil {
+		e.Note = strings.TrimPrefix(e.Note+"; response interrupted: "+err.Error(), "; ")
+	}
+	c.record(e)
+	untilClose := mode == bodyUntilClose && !framed(resp)
+	return err == nil && !untilClose && !closes(resp, resp.Start)
 }
 
 // record sends a copy, so the UI never shares an entry that is still changing.
 func (p *Proxy) record(e history.Entry) { p.events.push(Event{Entry: e.Finish()}) }
-
-func setResponse(e *history.Entry, c *capped) { e.Resp, e.Length = c.Bytes(), c.total }
 
 func (p *Proxy) connect(c net.Conn, br *bufio.Reader, uri string) {
 	to, err := splitTarget(uri, true)
@@ -348,7 +261,7 @@ func (p *Proxy) connect(c net.Conn, br *bufio.Reader, uri string) {
 		to.tls = false
 		p.handle(c, br, &to)
 	default: // some other protocol
-		u, err := net.DialTimeout("tcp", to.addr(), 15*time.Second)
+		u, err := net.DialTimeout("tcp", to.addr(), dialTimeout)
 		if err != nil {
 			return
 		}
@@ -389,156 +302,6 @@ func (p *Proxy) ownPage(w io.Writer, path string) {
 		"<p>The proxy is running. <a href=\"/ca.pem\">Download the CA certificate</a> and trust it for websites to intercept HTTPS.</p>")
 }
 
-// ---- HTTP/1.1 framing ----
-
-// readHead returns everything up to and including the blank line.
-func readHead(br *bufio.Reader) ([]byte, error) {
-	var head []byte
-	lineStart := 0
-	for {
-		part, err := br.ReadSlice('\n')
-		head = append(head, part...)
-		if len(head) > maxHead {
-			return nil, errors.New("headers too large")
-		}
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		if err != nil {
-			if err == io.EOF && len(head) > 0 {
-				err = io.ErrUnexpectedEOF
-			}
-			return nil, err
-		}
-		if len(bytes.TrimRight(head[lineStart:], "\r\n")) == 0 {
-			if lineStart > 0 {
-				return head, nil
-			}
-			head = head[:0] // stray blank line before the message
-		}
-		lineStart = len(head)
-	}
-}
-
-// readFinalHead skips interim responses such as 100 Continue.
-func readFinalHead(br *bufio.Reader) ([]byte, error) {
-	for {
-		head, err := readHead(br)
-		if err != nil {
-			return nil, err
-		}
-		start := httpmsg.Parse(head).Start
-		if !strings.HasPrefix(start, "HTTP/1.") {
-			return nil, fmt.Errorf("not an HTTP/1 response: %.40q", start)
-		}
-		if s := httpmsg.StatusCode(start); s == 101 || s >= 200 {
-			return head, nil
-		}
-	}
-}
-
-// rewriteHead replaces the first line and removes headers, leaving the rest
-// byte for byte.
-func rewriteHead(head []byte, start string, drop ...string) []byte {
-	lines := bytes.SplitAfter(head, []byte("\n"))
-	out := []byte(start + "\r\n")
-next:
-	for _, l := range lines[1:] {
-		name, _, _ := bytes.Cut(l, []byte(":"))
-		for _, d := range drop {
-			if strings.EqualFold(string(name), d) {
-				continue next
-			}
-		}
-		out = append(out, l...)
-	}
-	return out
-}
-
-type bodyMode int
-
-const (
-	bodyNone       bodyMode = iota // no framing headers means no body (requests)
-	bodyUntilClose                 // no framing headers means read to EOF (responses)
-	bodyForbidden                  // never a body, whatever the headers say
-)
-
-func isChunked(m httpmsg.Message) bool {
-	return strings.Contains(strings.ToLower(m.Get("Transfer-Encoding")), "chunked")
-}
-
-func framed(m httpmsg.Message) bool { return isChunked(m) || m.Get("Content-Length") != "" }
-
-func closes(m httpmsg.Message, startLine string) bool {
-	conn := strings.ToLower(m.Get("Connection"))
-	return strings.Contains(conn, "close") ||
-		strings.Contains(startLine, "HTTP/1.0") && !strings.Contains(conn, "keep-alive")
-}
-
-// copyBody forwards a body as it arrives, keeping its original framing.
-func copyBody(dst io.Writer, br *bufio.Reader, m httpmsg.Message, mode bodyMode) error {
-	switch {
-	case mode == bodyForbidden:
-		return nil
-	case isChunked(m):
-		return copyChunked(dst, br)
-	case m.Get("Content-Length") != "":
-		n, err := strconv.ParseInt(m.Get("Content-Length"), 10, 64)
-		if err != nil || n < 0 {
-			return fmt.Errorf("bad Content-Length %q", m.Get("Content-Length"))
-		}
-		return copyN(dst, br, n)
-	case mode == bodyUntilClose:
-		_, err := io.Copy(dst, br)
-		return err
-	}
-	return nil
-}
-
-func copyN(dst io.Writer, r io.Reader, n int64) error {
-	_, err := io.CopyN(dst, r, n)
-	if err == io.EOF {
-		err = io.ErrUnexpectedEOF
-	}
-	return err
-}
-
-func copyChunked(dst io.Writer, br *bufio.Reader) error {
-	line := func() (string, error) {
-		b, err := br.ReadSlice('\n')
-		if err != nil {
-			return "", fmt.Errorf("bad chunk: %w", err)
-		}
-		_, err = dst.Write(b)
-		return strings.TrimSpace(string(b)), err
-	}
-	for {
-		s, err := line()
-		if err != nil {
-			return err
-		}
-		size, _, _ := strings.Cut(s, ";")
-		n, err := strconv.ParseInt(strings.TrimSpace(size), 16, 62)
-		if err != nil || n < 0 {
-			return fmt.Errorf("bad chunk size %.20q", size)
-		}
-		if n == 0 {
-			break
-		}
-		if err := copyN(dst, br, n); err != nil {
-			return err
-		}
-		if _, err := line(); err != nil { // CRLF after the data
-			return err
-		}
-	}
-	for { // trailers
-		if s, err := line(); err != nil || s == "" {
-			return err
-		}
-	}
-}
-
 // capped keeps the first limit bytes and counts the rest.
 type capped struct {
 	buf          []byte
@@ -551,8 +314,7 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c *capped) Bytes() []byte { return c.buf }
-
+// truncate joins a message, keeping as much of the body as is recorded.
 func truncate(head, body []byte) []byte {
 	return append(append([]byte{}, head...), body[:min(len(body), maxCapture)]...)
 }

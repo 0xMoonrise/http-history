@@ -27,6 +27,8 @@ type Entry struct {
 	MIME, Ext           string
 	Params              bool
 
+	asset bool // the browser asked for an image, a style sheet, a font or media
+
 	Allowed  bool   // not hidden by the rules or as a static file
 	Number   int    // position among the allowed entries, 0 for the others
 	Match    bool   // result of the active filter
@@ -40,6 +42,7 @@ func (e *Entry) Finish() *Entry {
 	p, query, _ := strings.Cut(e.Path, "?")
 	e.Params = query != "" || len(req.Body) > 0
 	e.Ext = strings.ToLower(strings.TrimPrefix(path.Ext(p), "."))
+	e.asset = wantsAsset(req)
 	if len(e.Resp) > 0 {
 		resp := httpmsg.Parse(e.Resp)
 		e.Status = httpmsg.StatusCode(resp.Start)
@@ -49,6 +52,22 @@ func (e *Entry) Finish() *Entry {
 		e.Length = len(e.Resp)
 	}
 	return e
+}
+
+// Pending reports whether e is still waiting for its response.
+func (e *Entry) Pending() bool { return len(e.Resp) == 0 && e.Note == "" }
+
+// wantsAsset reads what the browser says it needs the response for. Sec-Fetch-Dest
+// is only sent over HTTPS, while Accept gives it away for all but media.
+func wantsAsset(req httpmsg.Message) bool {
+	switch req.Get("Sec-Fetch-Dest") {
+	case "image", "style", "font", "audio", "video", "track":
+		return true
+	case "":
+		accept := strings.ToLower(req.Get("Accept"))
+		return strings.HasPrefix(accept, "image/") || strings.HasPrefix(accept, "text/css") || strings.Contains(accept, "font/")
+	}
+	return false
 }
 
 func (e *Entry) scheme() string {

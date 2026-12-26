@@ -141,12 +141,14 @@ var staticExt = map[string]bool{
 }
 
 // IsStatic reports content that is rarely interesting: CSS, images, fonts, media and binaries.
+// Before the response, and in a 304 without a type, it goes by what the browser
+// asked for, so that the entry does not show up just to be hidden later.
 func IsStatic(e *Entry) bool {
 	switch e.MIME {
 	case "CSS", "image", "font", "media", "binary":
 		return true
 	case "":
-		return staticExt[e.Ext]
+		return staticExt[e.Ext] || e.asset && (e.Pending() || e.Status == 304)
 	}
 	return false
 }

@@ -52,7 +52,7 @@ func (m *model) setRules(r history.Rules) error {
 	}
 	if r != m.rules {
 		m.rules, m.matcher = r, matcher
-		m.refilter()
+		m.reclassify()
 	}
 	return nil
 }

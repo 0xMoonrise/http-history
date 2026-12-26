@@ -77,7 +77,7 @@ func (m *model) selectionKey(k string) tea.Cmd {
 	s, e := m.sel, m.sel.ed
 	switch k {
 	case "?", "h":
-		m.help, m.helpTop = true, 0
+		m.openHelp()
 		return nil
 	case "esc":
 		m.sel = nil

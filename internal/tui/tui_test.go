@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -131,7 +132,7 @@ func TestEditor(t *testing.T) {
 
 func TestRenderIsSafeAndFits(t *testing.T) {
 	raw := []byte("HTTP/1.1 200 OK\r\nX-Evil: \x1b]52;c;aGk=\x07\r\nContent-Type: text/html\r\n\r\n<p>\x1b[2J" + strings.Repeat("日本x", 50) + "</p>")
-	for _, r := range renderMessage(raw, false, true, 40) {
+	for _, r := range wrap(messageLines(context.Background(), raw, false, true), 40) {
 		if strings.ContainsAny(r.plain, "\x1b\x07") {
 			t.Errorf("control characters in %q", r.plain)
 		}
@@ -559,4 +560,56 @@ func TestHelp(t *testing.T) {
 	if press("j"); m.help {
 		t.Error("nothing to scroll, but it stayed open")
 	}
+}
+
+// A request that turns out to be hidden must not appear while it is pending.
+func TestHiddenNeverFlashes(t *testing.T) {
+	m := newModel(proxy.NewQueue())
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	request := func(id int, path, headers string, age time.Duration) *history.Entry {
+		return (&history.Entry{ID: id, Time: time.Now().Add(-age), Host: "example.com", Port: 80,
+			Req: []byte("GET " + path + " HTTP/1.1\r\nHost: example.com\r\n" + headers + "\r\n")}).Finish()
+	}
+	answer := func(e *history.Entry, mime string) *history.Entry {
+		done := *e
+		done.Resp = []byte("HTTP/1.1 200 OK\r\nContent-Type: " + mime + "\r\n\r\nx")
+		return done.Finish()
+	}
+	arrive := func(e *history.Entry) { m.Update(eventsMsg{{Entry: e}}) }
+	shown := func(what string, want ...int) {
+		t.Helper()
+		var got []int
+		for _, e := range m.visible {
+			got = append(got, e.ID)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: shown %v, want %v", what, got, want)
+		}
+	}
+
+	logo := request(1, "/logo", "", 0)
+	arrive(logo)
+	shown("image without an answer")
+	arrive(answer(logo, "image/png"))
+	shown("answered image")
+
+	page := request(2, "/", "", 0)
+	arrive(page)
+	shown("page without an answer")
+	arrive(answer(page, "text/html"))
+	shown("answered page", 2)
+
+	// A slow page appears after a moment, a slow image does not.
+	slow, slowImage := request(3, "/slow", "", 0), request(4, "/photo", "Accept: image/avif,image/webp,*/*\r\n", 0)
+	arrive(slow)
+	arrive(slowImage)
+	shown("just asked", 2)
+	slow.Time, slowImage.Time = slow.Time.Add(-settleTime), slowImage.Time.Add(-settleTime)
+	m.Update(settledMsg{3, 4})
+	shown("after a while", 3, 2)
+	if m.selected != 3 {
+		t.Errorf("selected %d, want the latest", m.selected)
+	}
+	arrive(answer(slowImage, "text/html")) // not an image after all, such as an error page
+	shown("answered with a page", 4, 3, 2)
 }

@@ -2,10 +2,12 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
@@ -14,6 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+	"github.com/muesli/termenv"
 
 	"github.com/0xMoonrise/http-history/internal/httpmsg"
 )
@@ -94,10 +97,10 @@ func isBinary(ct string, b []byte) bool {
 	return bytes.IndexByte(b[:min(len(b), 4096)], 0) >= 0
 }
 
-// renderMessage formats a raw HTTP message into lines at most width cells wide.
-func renderMessage(raw []byte, isRequest, pretty bool, width int) []row {
+// messageLines formats a raw HTTP message. It may stop early if ctx is cancelled.
+func messageLines(ctx context.Context, raw []byte, isRequest, pretty bool) [][]span {
 	if len(raw) == 0 {
-		return wrap([][]span{{{"(empty)", colDim}}}, width)
+		return plainLines("(empty)", colDim)
 	}
 	m := httpmsg.Parse(raw)
 	lines := [][]span{startLine(m.Start, isRequest)}
@@ -111,9 +114,9 @@ func renderMessage(raw []byte, isRequest, pretty bool, width int) []row {
 		body = m.Decoded()
 	}
 	if len(body) > 0 {
-		lines = append(lines, bodyLines(body, ct, pretty)...)
+		lines = append(lines, bodyLines(ctx, body, ct, pretty)...)
 	}
-	return wrap(lines, width)
+	return lines
 }
 
 func startLine(s string, isRequest bool) []span {
@@ -158,7 +161,7 @@ func pairs(s, sep string) []span {
 	return out
 }
 
-func bodyLines(body []byte, ct string, pretty bool) [][]span {
+func bodyLines(ctx context.Context, body []byte, ct string, pretty bool) [][]span {
 	if isBinary(ct, body) {
 		dump := hex.Dump(body[:min(len(body), maxHex)])
 		if len(body) > maxHex {
@@ -179,11 +182,10 @@ func bodyLines(body []byte, ct string, pretty bool) [][]span {
 	}
 	text := clean(string(body))
 	var out [][]span
-	switch {
-	case ct == "application/x-www-form-urlencoded":
+	if ct == "application/x-www-form-urlencoded" {
 		out = [][]span{pairs(strings.ReplaceAll(text, "\n", "·"), "&")}
-	default:
-		out = highlight(text, lang)
+	} else {
+		out = highlight(ctx, text, lang)
 	}
 	if truncated {
 		out = append(out, []span{{"… truncated, press v to open the full message", colWarn}})
@@ -223,7 +225,7 @@ func plainLines(s, color string) [][]span {
 	return out
 }
 
-func highlight(text, lang string) [][]span {
+func highlight(ctx context.Context, text, lang string) [][]span {
 	lexer := lexers.Get(lang)
 	if lang == "" || lexer == nil {
 		return plainLines(text, "")
@@ -251,10 +253,14 @@ func highlight(text, lang string) [][]span {
 			}
 		}
 	}
-	for tok := it(); tok != chroma.EOF; tok = it() {
-		color := ""
-		if c := chromaStyle.Get(tok.Type).Colour; c.IsSet() {
-			color = c.String()
+	colors := map[chroma.TokenType]string{} // looking one up in the style is slow
+	for tok := it(); tok != chroma.EOF && ctx.Err() == nil; tok = it() {
+		color, ok := colors[tok.Type]
+		if !ok {
+			if c := chromaStyle.Get(tok.Type).Colour; c.IsSet() {
+				color = c.String()
+			}
+			colors[tok.Type] = color
 		}
 		add(tok.Value, color)
 	}
@@ -370,16 +376,29 @@ func paint(styled string, cursor int, background func(i int) string) string {
 // sgr returns the escape sequence for a hex colour in the terminal's profile.
 func sgr(hex string) string { return sequence(hex, false) }
 
+// sequences caches the result of sequence, which runs for every piece of text.
+var sequences sync.Map // sequenceKey to string
+
+type sequenceKey struct {
+	profile    termenv.Profile
+	hex        string
+	background bool
+}
+
 func sequence(hex string, background bool) string {
 	if hex == "" {
 		return ""
 	}
-	c := lipgloss.ColorProfile().Color(hex)
-	if c == nil {
-		return ""
+	key := sequenceKey{lipgloss.ColorProfile(), hex, background}
+	if seq, ok := sequences.Load(key); ok {
+		return seq.(string)
 	}
-	if seq := c.Sequence(background); seq != "" {
-		return "\x1b[" + seq + "m"
+	seq := ""
+	if c := key.profile.Color(hex); c != nil {
+		if s := c.Sequence(background); s != "" {
+			seq = "\x1b[" + s + "m"
+		}
 	}
-	return ""
+	sequences.Store(key, seq)
+	return seq
 }

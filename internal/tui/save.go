@@ -26,7 +26,7 @@ func (m *model) restore(s *session.Session) {
 			m.fail(err)
 		}
 	}
-	m.refilter()
+	m.reclassify()
 	m.selectionChanged() // following may have moved to an entry newer than the saved selection
 }
 

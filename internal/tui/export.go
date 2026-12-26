@@ -15,8 +15,6 @@ import (
 	"github.com/0xMoonrise/http-history/internal/session"
 )
 
-const exportPrompt = "export request to"
-
 // openExport asks where to write the raw request of e.
 func (m *model) openExport(e *history.Entry) tea.Cmd {
 	m.exportID, m.overwrite = e.ID, ""

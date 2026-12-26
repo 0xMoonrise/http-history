@@ -77,6 +77,9 @@ Regexes ignore case and use Go syntax, which has no lookaheads. `#` starts a com
 Hidden requests are still forwarded and recorded, but the `#` column only counts
 the ones shown. It ignores the `/` filter, so searching does not change the numbers.
 
+A request is listed when its response arrives, or after one second without one, so that
+files only recognised by their response do not show up just to be hidden.
+
 ## Exporting requests
 
 `ctrl+x` asks where to write the selected request, `tab` completes the path. A

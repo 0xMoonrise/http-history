@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -24,14 +22,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refresh()
 
 	case eventsMsg:
-		before := m.current()
 		m.absorb(msg)
-		m.rebuild()
-		cmd := m.nextEvents()
-		if m.current() != before {
-			cmd = tea.Batch(cmd, m.selectionChanged())
-		}
-		return m, cmd
+		return m, tea.Batch(m.nextEvents(), settleLater(msg), m.relist())
+
+	case settledMsg:
+		return m, m.settle(msg)
 
 	case renderTick:
 		if int(msg) == m.renderID {
@@ -39,15 +34,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case renderedMsg:
-		if msg.id == m.renderID {
-			for i := range m.panes {
-				p := &m.panes[i]
-				p.rows = msg.panes[i]
-				p.hit = -1
-				m.scroll(p, 0)
-			}
-			m.rewrap()
-		}
+		m.rendered(msg)
 
 	case autosaveTick:
 		return m, tea.Batch(m.saveNow(false), autosave())
@@ -72,43 +59,36 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.say(string(msg))
 
 	case tea.KeyMsg:
-		if msg.String() == "ctrl+c" {
-			return m, m.quit()
-		}
-		if msg.String() == "ctrl+o" && m.inputFor == "" {
-			if m.store == nil {
-				return m, m.openInput("save as", "")
-			}
-			return m, m.saveNow(true)
-		}
-		if m.inputFor != "" {
-			return m, m.inputKey(msg)
-		}
-		if m.panel != nil {
-			return m, m.rulesKey(msg)
-		}
-		if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste {
-			// Fast key repeat arrives as a single message.
-			var cmds []tea.Cmd
-			for _, r := range msg.Runes {
-				one := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
-				switch {
-				case m.panel != nil:
-					cmds = append(cmds, m.rulesKey(one))
-				case m.inputFor != "":
-					cmds = append(cmds, m.inputKey(one))
-				default:
-					cmds = append(cmds, m.key(string(r)))
-				}
-			}
-			return m, tea.Batch(cmds...)
-		}
-		if msg.Paste {
-			return m, nil
-		}
-		return m, m.key(msg.String())
+		return m, m.keyMsg(msg)
 	}
 	return m, nil
+}
+
+// keyMsg hands a key press to whatever is being shown.
+func (m *model) keyMsg(msg tea.KeyMsg) tea.Cmd {
+	switch k := msg.String(); {
+	case k == "ctrl+c":
+		return m.quit()
+	case m.inputFor != "":
+		return m.inputKey(msg)
+	case k == "ctrl+o":
+		if m.store == nil {
+			return m.openInput(savePrompt, "")
+		}
+		return m.saveNow(true)
+	case m.panel != nil:
+		return m.rulesKey(msg)
+	case msg.Paste:
+		return nil
+	case msg.Type == tea.KeyRunes && len(msg.Runes) > 1: // fast key repeat arrives as a single message
+		var cmds []tea.Cmd
+		for _, r := range msg.Runes {
+			cmds = append(cmds, m.keyMsg(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}))
+		}
+		return tea.Batch(cmds...)
+	default:
+		return m.key(k)
+	}
 }
 
 // quit asks once if there is something that would be lost.
@@ -138,114 +118,6 @@ func (m *model) selectionChanged() tea.Cmd {
 	return m.refresh()
 }
 
-func (m *model) inputKey(msg tea.KeyMsg) tea.Cmd {
-	switch msg.String() {
-	case "esc":
-		if m.inputFor == "filter" {
-			m.setFilter(m.prevInput)
-		}
-		m.closeInput()
-		return m.selectionChanged()
-	case "enter":
-		text := m.input.Value()
-		if m.inputFor == "filter" {
-			m.setFilter(text)
-			m.closeInput()
-			return m.selectionChanged()
-		}
-		if m.inputFor == exportPrompt {
-			if m.exportRequest(text) {
-				m.closeInput()
-			}
-			return nil
-		}
-		kind := m.inputFor
-		m.closeInput()
-		if kind == "save as" {
-			return m.saveAs(text)
-		}
-		p := m.activePane()
-		p.query, p.hit = strings.ToLower(text), -1
-		m.findNext(p, 1)
-		return nil
-	case "tab":
-		if m.asksPath() {
-			m.input.SetValue(completePath(m.input.Value()))
-			m.input.CursorEnd()
-		}
-		return nil
-	}
-	before := m.input.Value()
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
-	if m.asksPath() && m.input.Value() != before {
-		m.overwrite = ""
-		m.input.Prompt = m.inputFor + ": "
-	}
-	if m.inputFor == "filter" && !history.ParseFilter(m.input.Value()).Slow() {
-		m.setFilter(m.input.Value())
-		return tea.Batch(cmd, m.selectionChanged())
-	}
-	return cmd
-}
-
-func (m *model) setFilter(s string) {
-	if s != m.filterText {
-		m.filterText, m.filter = s, history.ParseFilter(s)
-		m.refilter()
-	}
-}
-
-func (m *model) openInput(kind, value string) tea.Cmd {
-	m.note = ""
-	m.inputFor, m.prevInput = kind, value
-	m.input.Prompt = kind + ": "
-	m.input.SetValue(value)
-	m.input.CursorEnd()
-	return m.input.Focus()
-}
-
-func (m *model) asksPath() bool { return m.inputFor == exportPrompt || m.inputFor == "save as" }
-
-func (m *model) closeInput() {
-	m.inputFor = ""
-	m.input.Blur()
-}
-
-func (m *model) activePane() *pane {
-	if m.focus == onResponse {
-		return &m.panes[1]
-	}
-	return &m.panes[0]
-}
-
-func (m *model) scroll(p *pane, delta int) {
-	_, h := m.paneSize()
-	p.off = max(0, min(p.off+delta, len(p.rows)-h))
-}
-
-func (m *model) findNext(p *pane, dir int) {
-	if p.query == "" || len(p.rows) == 0 {
-		return
-	}
-	n := len(p.rows)
-	start := p.hit
-	if start < 0 {
-		start = p.off - dir
-	}
-	for i := 1; i <= n; i++ {
-		j := ((start+dir*i)%n + n) % n
-		if strings.Contains(strings.ToLower(p.rows[j].plain), p.query) {
-			_, h := m.paneSize()
-			p.hit, p.off = j, j-h/3
-			m.scroll(p, 0)
-			m.say("match on line " + strconv.Itoa(j+1))
-			return
-		}
-	}
-	m.fail(fmt.Errorf("not found: %s", p.query))
-}
-
 func (m *model) move(delta int) tea.Cmd {
 	if m.focus != onList {
 		m.scroll(m.activePane(), delta)
@@ -255,6 +127,14 @@ func (m *model) move(delta int) tea.Cmd {
 	m.clampCursor()
 	m.follow = m.cursor == m.latest() // leaving the latest entry stops following, returning resumes
 	return m.selectionChanged()
+}
+
+// moveEntry changes the entry while reading a message.
+func (m *model) moveEntry(delta int) tea.Cmd {
+	f := m.focus
+	m.focus = onList
+	defer func() { m.focus = f }()
+	return m.move(delta)
 }
 
 func (m *model) setFocus(f focus) tea.Cmd {
@@ -293,7 +173,7 @@ func (m *model) key(k string) tea.Cmd {
 	case "q":
 		return m.quit()
 	case "?", "h":
-		m.help, m.helpTop = true, 0
+		m.openHelp()
 	case "j", "down":
 		return m.move(1)
 	case "k", "up":
@@ -310,18 +190,10 @@ func (m *model) key(k string) tea.Cmd {
 		return m.move(-1 << 30)
 	case "G", "end", "alt+>":
 		return m.move(1 << 30)
-	case "J": // change entry while reading a message
-		f := m.focus
-		m.focus = onList
-		cmd := m.move(1)
-		m.focus = f
-		return cmd
+	case "J":
+		return m.moveEntry(1)
 	case "K":
-		f := m.focus
-		m.focus = onList
-		cmd := m.move(-1)
-		m.focus = f
-		return cmd
+		return m.moveEntry(-1)
 	case "tab":
 		return m.cycle(1)
 	case "shift+tab":
@@ -349,18 +221,18 @@ func (m *model) key(k string) tea.Cmd {
 		}
 	case "/":
 		if m.focus == onList {
-			return m.openInput("filter", m.filterText)
+			return m.openInput(filterPrompt, m.filterText)
 		}
-		return m.openInput("search", "")
+		return m.openInput(searchPrompt, "")
 	case "\\":
-		return m.openInput("filter", m.filterText)
+		return m.openInput(filterPrompt, m.filterText)
 	case "n":
 		m.findNext(m.activePane(), 1)
 	case "N":
 		m.findNext(m.activePane(), -1)
 	case "s":
 		m.hideStatic = !m.hideStatic
-		m.refilter()
+		m.reclassify()
 		return m.selectionChanged()
 	case "o":
 		m.newest = !m.newest
@@ -404,12 +276,12 @@ func (m *model) key(k string) tea.Cmd {
 	return nil
 }
 
-func (m *model) cycle(step int) tea.Cmd {
-	n := focus(3)
+// cycle moves the focus by step places.
+func (m *model) cycle(step focus) tea.Cmd {
 	if m.zoom { // stay between request and response
 		return m.setFocus(onRequest + onResponse - m.focus)
 	}
-	return m.setFocus((m.focus + focus(step)) % n)
+	return m.setFocus((m.focus + step) % 3)
 }
 
 func (m *model) toggleZoom() tea.Cmd {
